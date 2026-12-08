@@ -1,0 +1,552 @@
+package oauth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dj-oyu/mcp-gateway/internal/store"
+)
+
+const (
+	authRequestTTL  = 10 * time.Minute
+	authCodeTTL     = 5 * time.Minute
+	accessTokenTTL  = 1 * time.Hour
+	refreshTokenTTL = 30 * 24 * time.Hour
+)
+
+type OIDCIdentity struct {
+	Subject string
+	Nonce   string
+}
+
+type OIDCProvider interface {
+	AuthCodeURL(state, nonce string) string
+	ExchangeAndVerify(ctx context.Context, code, expectedNonce string) (OIDCIdentity, error)
+}
+
+type Config struct {
+	IssuerURL        string
+	AllowedGoogleSub string
+	Store            *store.Store
+	OIDC             OIDCProvider
+	Clock            func() time.Time
+}
+
+type Server struct {
+	issuer           string
+	allowedGoogleSub string
+	store            *store.Store
+	oidc             OIDCProvider
+	now              func() time.Time
+}
+
+type subjectCtxKey struct{}
+
+func SubjectFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(subjectCtxKey{}).(string)
+	return v
+}
+
+func NewServer(cfg Config) *Server {
+	clock := cfg.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	return &Server{
+		issuer:           strings.TrimRight(cfg.IssuerURL, "/"),
+		allowedGoogleSub: cfg.AllowedGoogleSub,
+		store:            cfg.Store,
+		oidc:             cfg.OIDC,
+		now:              clock,
+	}
+}
+
+func (s *Server) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.handleProtectedResourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.handleProtectedResourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleAuthServerMetadata)
+	mux.HandleFunc("POST /register", s.handleRegister)
+	mux.HandleFunc("GET /authorize", s.handleAuthorize)
+	mux.HandleFunc("GET /oauth/google/callback", s.handleGoogleCallback)
+	mux.HandleFunc("POST /token", s.handleToken)
+	mux.HandleFunc("POST /revoke", s.handleRevoke)
+}
+
+func (s *Server) RequireBearer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authz := r.Header.Get("Authorization")
+		if !strings.HasPrefix(authz, "Bearer ") {
+			s.writeUnauthorized(w)
+			return
+		}
+		rawToken := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+		if rawToken == "" {
+			s.writeUnauthorized(w)
+			return
+		}
+		at, err := s.store.ValidateAccessToken(r.Context(), hashToken(rawToken), s.now())
+		if err != nil {
+			s.writeUnauthorized(w)
+			return
+		}
+		ctx := context.WithValue(r.Context(), subjectCtxKey{}, at.Subject)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) writeUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, s.issuer))
+	w.WriteHeader(http.StatusUnauthorized)
+}
+
+func (s *Server) handleProtectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resource":                 s.issuer + "/mcp",
+		"authorization_servers":    []string{s.issuer},
+		"bearer_methods_supported": []string{"header"},
+	})
+}
+
+func (s *Server) handleAuthServerMetadata(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"issuer":                                s.issuer,
+		"authorization_endpoint":                s.issuer + "/authorize",
+		"token_endpoint":                        s.issuer + "/token",
+		"registration_endpoint":                 s.issuer + "/register",
+		"revocation_endpoint":                   s.issuer + "/revoke",
+		"response_types_supported":              []string{"code"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"code_challenge_methods_supported":      []string{"S256"},
+		"token_endpoint_auth_methods_supported": []string{"none"},
+	})
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ClientName              string   `json:"client_name"`
+		RedirectURIs            []string `json:"redirect_uris"`
+		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "invalid JSON body")
+		return
+	}
+	if len(req.RedirectURIs) == 0 {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris is required")
+		return
+	}
+	for _, rawURI := range req.RedirectURIs {
+		if !isValidRedirectURI(rawURI) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "unsupported redirect_uri: "+rawURI)
+			return
+		}
+	}
+	authMethod := req.TokenEndpointAuthMethod
+	if authMethod == "" {
+		authMethod = "none"
+	}
+	if authMethod != "none" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "only token_endpoint_auth_method=none is supported")
+		return
+	}
+	clientName := req.ClientName
+	if clientName == "" {
+		clientName = "mcp-client"
+	}
+	clientID, err := randomToken(24)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate client_id")
+		return
+	}
+	now := s.now()
+	c := store.Client{
+		ClientID:                clientID,
+		ClientName:              clientName,
+		RedirectURIs:            req.RedirectURIs,
+		TokenEndpointAuthMethod: authMethod,
+		CreatedAt:               now,
+	}
+	if err := s.store.CreateClient(r.Context(), c); err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to persist client")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"client_id":                  c.ClientID,
+		"client_name":                c.ClientName,
+		"redirect_uris":              c.RedirectURIs,
+		"token_endpoint_auth_method": c.TokenEndpointAuthMethod,
+		"client_id_issued_at":        c.CreatedAt.Unix(),
+	})
+}
+
+func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	clientID := q.Get("client_id")
+	redirectURI := q.Get("redirect_uri")
+
+	client, err := s.store.GetClient(r.Context(), clientID)
+	if err != nil || !slices.Contains(client.RedirectURIs, redirectURI) {
+		// Never redirect on invalid client_id or redirect_uri (prevents open redirect).
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid client_id or redirect_uri")
+		return
+	}
+
+	if q.Get("response_type") != "code" {
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_response_type", "response_type must be code")
+		return
+	}
+	challenge := q.Get("code_challenge")
+	challengeMethod := q.Get("code_challenge_method")
+	if challengeMethod != "S256" || len(challenge) < 43 || len(challenge) > 128 {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "PKCE S256 code_challenge is required")
+		return
+	}
+	resource := q.Get("resource")
+	if resource != "" && canonicalResource(resource) != canonicalResource(s.issuer+"/mcp") {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "invalid resource indicator")
+		return
+	}
+
+	internalState, err := randomToken(24)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate state")
+		return
+	}
+	nonce, err := randomToken(24)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate nonce")
+		return
+	}
+	authReq := store.AuthRequest{
+		State:               internalState,
+		ClientID:            client.ClientID,
+		RedirectURI:         redirectURI,
+		CodeChallenge:       challenge,
+		CodeChallengeMethod: "S256",
+		Scope:               q.Get("scope"),
+		ClientState:         q.Get("state"),
+		OIDCNonce:           nonce,
+		Resource:            resource,
+		ExpiresAt:           s.now().Add(authRequestTTL),
+	}
+	if err := s.store.CreateAuthRequest(r.Context(), authReq); err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to store auth request")
+		return
+	}
+	http.Redirect(w, r, s.oidc.AuthCodeURL(internalState, nonce), http.StatusFound)
+}
+
+func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	internalState := q.Get("state")
+	googleCode := q.Get("code")
+
+	authReq, err := s.store.ConsumeAuthRequest(r.Context(), internalState, s.now())
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid or expired state")
+		return
+	}
+	if q.Get("error") != "" || googleCode == "" {
+		redirectError(w, r, authReq.RedirectURI, "access_denied", authReq.ClientState)
+		return
+	}
+
+	identity, err := s.oidc.ExchangeAndVerify(r.Context(), googleCode, authReq.OIDCNonce)
+	if err != nil {
+		redirectError(w, r, authReq.RedirectURI, "access_denied", authReq.ClientState)
+		return
+	}
+	// Enforce single allowed Google account sub (Quint INV: onlyAllowedSubjectHasTokens)
+	if identity.Subject == "" || subtle.ConstantTimeCompare([]byte(identity.Subject), []byte(s.allowedGoogleSub)) != 1 {
+		redirectError(w, r, authReq.RedirectURI, "access_denied", authReq.ClientState)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(identity.Nonce), []byte(authReq.OIDCNonce)) != 1 {
+		redirectError(w, r, authReq.RedirectURI, "access_denied", authReq.ClientState)
+		return
+	}
+
+	rawCode, err := randomToken(32)
+	if err != nil {
+		redirectError(w, r, authReq.RedirectURI, "server_error", authReq.ClientState)
+		return
+	}
+	codeRec := store.AuthCode{
+		CodeHash:      hashToken(rawCode),
+		ClientID:      authReq.ClientID,
+		RedirectURI:   authReq.RedirectURI,
+		CodeChallenge: authReq.CodeChallenge,
+		Scope:         authReq.Scope,
+		Subject:       identity.Subject,
+		Resource:      authReq.Resource,
+		ExpiresAt:     s.now().Add(authCodeTTL),
+	}
+	if err := s.store.CreateAuthCode(r.Context(), codeRec); err != nil {
+		redirectError(w, r, authReq.RedirectURI, "server_error", authReq.ClientState)
+		return
+	}
+
+	u, _ := url.Parse(authReq.RedirectURI)
+	rq := u.Query()
+	rq.Set("code", rawCode)
+	if authReq.ClientState != "" {
+		rq.Set("state", authReq.ClientState)
+	}
+	u.RawQuery = rq.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
+		return
+	}
+	switch r.PostForm.Get("grant_type") {
+	case "authorization_code":
+		s.handleAuthCodeGrant(w, r)
+	case "refresh_token":
+		s.handleRefreshTokenGrant(w, r)
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "unsupported grant_type")
+	}
+}
+
+func (s *Server) handleAuthCodeGrant(w http.ResponseWriter, r *http.Request) {
+	rawCode := r.PostForm.Get("code")
+	clientID := r.PostForm.Get("client_id")
+	redirectURI := r.PostForm.Get("redirect_uri")
+	verifier := r.PostForm.Get("code_verifier")
+
+	if rawCode == "" || clientID == "" || redirectURI == "" || verifier == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "missing required parameters")
+		return
+	}
+
+	now := s.now()
+	codeRec, err := s.store.ConsumeAuthCode(r.Context(), hashToken(rawCode), now)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid, used, or expired authorization code")
+		return
+	}
+	if codeRec.ClientID != clientID || codeRec.RedirectURI != redirectURI {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "client_id or redirect_uri mismatch")
+		return
+	}
+	if !verifyPKCES256(verifier, codeRec.CodeChallenge) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
+		return
+	}
+
+	famID, err1 := randomToken(16)
+	rawAccess, err2 := randomToken(32)
+	rawRefresh, err3 := randomToken(32)
+	if err1 != nil || err2 != nil || err3 != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate tokens")
+		return
+	}
+
+	err = s.store.CreateTokenFamilyAndTokens(
+		r.Context(),
+		store.TokenFamily{
+			FamilyID:  famID,
+			ClientID:  codeRec.ClientID,
+			Subject:   codeRec.Subject,
+			Scope:     codeRec.Scope,
+			CreatedAt: now,
+		},
+		store.AccessToken{
+			TokenHash: hashToken(rawAccess),
+			FamilyID:  famID,
+			ClientID:  codeRec.ClientID,
+			Subject:   codeRec.Subject,
+			Scope:     codeRec.Scope,
+			Resource:  codeRec.Resource,
+			ExpiresAt: now.Add(accessTokenTTL),
+		},
+		store.RefreshToken{
+			TokenHash: hashToken(rawRefresh),
+			FamilyID:  famID,
+			ExpiresAt: now.Add(refreshTokenTTL),
+			CreatedAt: now,
+		},
+	)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to persist tokens")
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":  rawAccess,
+		"refresh_token": rawRefresh,
+		"token_type":    "Bearer",
+		"expires_in":    int(accessTokenTTL.Seconds()),
+		"scope":         codeRec.Scope,
+	})
+}
+
+func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request) {
+	rawRefresh := r.PostForm.Get("refresh_token")
+	clientID := r.PostForm.Get("client_id")
+	if rawRefresh == "" || clientID == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "missing refresh_token or client_id")
+		return
+	}
+
+	oldHash := hashToken(rawRefresh)
+	_, fam, err := s.store.LookupRefreshToken(r.Context(), oldHash)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh_token")
+		return
+	}
+
+	rawNewAccess, err1 := randomToken(32)
+	rawNewRefresh, err2 := randomToken(32)
+	if err1 != nil || err2 != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate rotated tokens")
+		return
+	}
+
+	now := s.now()
+	err = s.store.RotateRefreshToken(
+		r.Context(),
+		oldHash,
+		clientID,
+		now,
+		store.AccessToken{
+			TokenHash: hashToken(rawNewAccess),
+			FamilyID:  fam.FamilyID,
+			ClientID:  fam.ClientID,
+			Subject:   fam.Subject,
+			Scope:     fam.Scope,
+			ExpiresAt: now.Add(accessTokenTTL),
+		},
+		store.RefreshToken{
+			TokenHash:  hashToken(rawNewRefresh),
+			FamilyID:   fam.FamilyID,
+			ParentHash: oldHash,
+			ExpiresAt:  now.Add(refreshTokenTTL),
+			CreatedAt:  now,
+		},
+	)
+	if err != nil {
+		if errors.Is(err, store.ErrTokenReuse) || errors.Is(err, store.ErrRevoked) ||
+			errors.Is(err, store.ErrExpired) || errors.Is(err, store.ErrClientMatch) ||
+			errors.Is(err, store.ErrNotFound) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token rejected")
+			return
+		}
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to rotate refresh token")
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":  rawNewAccess,
+		"refresh_token": rawNewRefresh,
+		"token_type":    "Bearer",
+		"expires_in":    int(accessTokenTTL.Seconds()),
+		"scope":         fam.Scope,
+	})
+}
+
+func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
+		return
+	}
+	rawToken := r.PostForm.Get("token")
+	if rawToken != "" {
+		_ = s.store.RevokeToken(r.Context(), hashToken(rawToken))
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func verifyPKCES256(verifier, challenge string) bool {
+	sum := sha256.Sum256([]byte(verifier))
+	computed := base64.RawURLEncoding.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(computed), []byte(challenge)) == 1
+}
+
+func hashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func randomToken(numBytes int) (string, error) {
+	b := make([]byte, numBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func canonicalResource(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return strings.TrimRight(raw, "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	hostPort := host
+	if port != "" {
+		hostPort = host + ":" + port
+	}
+	p := strings.TrimRight(u.Path, "/")
+	return scheme + "://" + hostPort + p
+}
+
+func isValidRedirectURI(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Fragment != "" || u.Host == "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme == "http" {
+		h := u.Hostname()
+		return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	}
+	return false
+}
+
+func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, errCode, clientState string) {
+	u, _ := url.Parse(redirectURI)
+	q := u.Query()
+	q.Set("error", errCode)
+	if clientState != "" {
+		q.Set("state", clientState)
+	}
+	u.RawQuery = q.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeOAuthError(w http.ResponseWriter, status int, code, desc string) {
+	writeJSON(w, status, map[string]string{
+		"error":             code,
+		"error_description": desc,
+	})
+}

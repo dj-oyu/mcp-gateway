@@ -1,0 +1,25 @@
+[Unit]
+Description=Go MCP Gateway (OAuth 2.1 + Dynamic Discovery + /mcp VFS)
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=sunrise
+Group=sunrise
+WorkingDirectory=/var/lib/mcp-gateway
+EnvironmentFile=/etc/mcp-gateway/gateway.env
+ExecStart=/usr/local/bin/mcp-gateway
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/mcp-gateway
+
+[Install]
+WantedBy=multi-user.target

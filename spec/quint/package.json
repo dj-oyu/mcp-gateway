@@ -1,0 +1,13 @@
+{
+  "name": "mcp-gateway-quint-spec",
+  "private": true,
+  "description": "Formal Quint specifications for Go MCP Gateway",
+  "scripts": {
+    "typecheck": "quint typecheck oauth21.qnt && quint typecheck registry.qnt && quint typecheck dispatcher.qnt",
+    "test": "quint test --backend=typescript oauth21.qnt && quint test --backend=typescript registry.qnt && quint test --backend=typescript dispatcher.qnt",
+    "verify": "quint run --backend=typescript oauth21.qnt --invariant=allInvariants --max-samples=2000 && quint run --backend=typescript registry.qnt --invariant=allInvariants --max-samples=2000 && quint run --backend=typescript dispatcher.qnt --invariant=allInvariants --max-samples=2000"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "latest"
+  }
+}

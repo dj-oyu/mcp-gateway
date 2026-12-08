@@ -1,0 +1,31 @@
+# Go build artifacts
+/bin/
+/mcp-gateway
+/mcp-gateway.exe
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Runtime data & SQLite databases
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Secrets & local environment files (never commit!)
+.env
+.env.*
+*.env
+!*.env.example
+!gateway.env.example
+
+# Quint CLI local dependencies
+spec/quint/node_modules/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
