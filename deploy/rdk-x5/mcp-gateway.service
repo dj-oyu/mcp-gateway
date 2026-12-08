@@ -8,6 +8,8 @@ Type=simple
 User=sunrise
 Group=sunrise
 WorkingDirectory=/var/lib/mcp-gateway
+Environment="HOME=/home/sunrise"
+Environment="PATH=/home/sunrise/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 EnvironmentFile=/etc/mcp-gateway/gateway.env
 ExecStart=/usr/local/bin/mcp-gateway
 Restart=always
@@ -19,7 +21,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/mcp-gateway
+ReadWritePaths=/var/lib/mcp-gateway /home/sunrise/.cache
 
 [Install]
 WantedBy=multi-user.target
