@@ -4,6 +4,7 @@
     under the current user session (required so wslc / Sync-Strata / git work seamlessly).
 .EXAMPLES
     .\deploy\windows\Install-WinNodeAgentTask.ps1 -GatewayURL http://<gateway-tailnet-ip>:9780 -InternalToken <token>
+    .\deploy\windows\Install-WinNodeAgentTask.ps1 -GatewayURL http://<gateway-tailnet-ip>:9780 -InternalToken <token> -BrokerExe <path>\esp-broker.exe -BrokerPort 8766
     .\deploy\windows\Install-WinNodeAgentTask.ps1 -Uninstall
 #>
 param(
@@ -11,6 +12,10 @@ param(
     [string]$GatewayURL = "",
     [string]$InternalToken = $env:GW_INTERNAL_TOKEN,
     [int]$ListenPort = 9800,
+    [string]$BrokerExe = "",
+    [string]$BrokerConfig = "",
+    [int]$BrokerPort = 8765,
+    [int]$WebUIPort = 8771,
     [switch]$Uninstall
 )
 
@@ -41,46 +46,25 @@ New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
 
 # Store local secret env in gitignored data/win-node-agent/node-agent.env
 $EnvFile = Join-Path $DataDir "node-agent.env"
-@(
+$envLines = @(
     "NODE_GATEWAY_URL=$GatewayURL"
     "GW_INTERNAL_TOKEN=$InternalToken"
     "NODE_LISTEN_PORT=$ListenPort"
     "NODE_CONF_DIR=$ConfDir"
-) | Set-Content -Path $EnvFile -Encoding UTF8
+)
+if ($BrokerExe) {
+    $envLines += "BROKER_EXE=$BrokerExe"
+    if ($BrokerConfig) { $envLines += "BROKER_CONFIG=$BrokerConfig" }
+    $envLines += "BROKER_PORT=$BrokerPort"
+    $envLines += "WEBUI_PORT=$WebUIPort"
+}
+$envLines | Set-Content -Path $EnvFile -Encoding UTF8
 
-# Lightweight runner script that reads node-agent.env and resolves current Tailnet IP on each logon
+# Runner script (tracked: deploy/windows/Run-NodeAgentService.ps1). It waits for the Tailscale
+# interface IPv4 without calling tailscale.exe, optionally chain-starts esp-broker, restarts the
+# agent when it exits, and logs to data/win-node-agent/logs/.
 $RunnerPath = Join-Path $DataDir "Run-NodeAgentService.ps1"
-@'
-$ErrorActionPreference = "Stop"
-$DataDir = $PSScriptRoot
-$RepoRoot = Resolve-Path (Join-Path $DataDir "..\..")
-$AgentExe = Join-Path $RepoRoot "agent\target\release\mcp-node-agent.exe"
-$EnvFile = Join-Path $DataDir "node-agent.env"
-
-foreach ($line in Get-Content $EnvFile) {
-    $t = $line.Trim()
-    if (-not $t -or $t.StartsWith("#")) { continue }
-    $kv = $t.Split("=", 2)
-    if ($kv.Length -eq 2) {
-        [System.Environment]::SetEnvironmentVariable($kv[0].Trim(), $kv[1].Trim(), "Process")
-    }
-}
-
-$tsExe = "C:\Program Files\Tailscale\tailscale.exe"
-$winIP = ""
-for ($i = 0; $i -lt 30; $i++) {
-    $winIP = (& $tsExe ip -4 2>$null | Select-Object -First 1)
-    if ($winIP) { $winIP = $winIP.Trim(); break }
-    Start-Sleep -Seconds 2
-}
-if (-not $winIP) { throw "Tailscale IPv4 unavailable" }
-
-$port = if ($env:NODE_LISTEN_PORT) { $env:NODE_LISTEN_PORT } else { "9800" }
-$env:NODE_LISTEN_ADDR = "${winIP}:${port}"
-$env:NODE_ADVERTISE_BASE_URL = "http://${winIP}:${port}"
-
-& $AgentExe
-'@ | Set-Content -Path $RunnerPath -Encoding UTF8
+Copy-Item -Path (Join-Path $PSScriptRoot "Run-NodeAgentService.ps1") -Destination $RunnerPath -Force
 
 $action = New-ScheduledTaskAction -Execute "pwsh.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$RunnerPath`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
