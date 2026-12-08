@@ -17,8 +17,12 @@ type Config struct {
 	GoogleClientSecret string
 	AllowedGoogleSub   string
 	InternalToken      string
-	ProbeTimeout       time.Duration
-	JobRetention       time.Duration
+	ProbeTimeout        time.Duration
+	JobRetention        time.Duration
+	OpenAITunnelID      string
+	OpenAITunnelAPIKey  string
+	OpenAITunnelOrgID   string
+	OpenAITunnelBaseURL string
 }
 
 func LoadFromEnv() (Config, error) {
@@ -31,8 +35,12 @@ func LoadFromEnv() (Config, error) {
 		GoogleClientSecret: os.Getenv("GW_GOOGLE_CLIENT_SECRET"),
 		AllowedGoogleSub:   os.Getenv("GW_ALLOWED_GOOGLE_SUB"),
 		InternalToken:      os.Getenv("GW_INTERNAL_TOKEN"),
-		ProbeTimeout:       time.Duration(envIntOrDefault("GW_PROBE_TIMEOUT_SEC", 5)) * time.Second,
-		JobRetention:       time.Duration(envIntOrDefault("GW_JOB_RETENTION_SEC", 3600)) * time.Second,
+		ProbeTimeout:        time.Duration(envIntOrDefault("GW_PROBE_TIMEOUT_SEC", 5)) * time.Second,
+		JobRetention:        time.Duration(envIntOrDefault("GW_JOB_RETENTION_SEC", 3600)) * time.Second,
+		OpenAITunnelID:      strings.TrimSpace(os.Getenv("GW_OPENAI_TUNNEL_ID")),
+		OpenAITunnelAPIKey:  strings.TrimSpace(os.Getenv("GW_OPENAI_TUNNEL_API_KEY")),
+		OpenAITunnelOrgID:   strings.TrimSpace(os.Getenv("GW_OPENAI_TUNNEL_ORG_ID")),
+		OpenAITunnelBaseURL: strings.TrimSpace(os.Getenv("GW_OPENAI_TUNNEL_BASE_URL")),
 	}
 
 	var missing []string
@@ -50,6 +58,9 @@ func LoadFromEnv() (Config, error) {
 	}
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
+	}
+	if (cfg.OpenAITunnelID != "") != (cfg.OpenAITunnelAPIKey != "") {
+		return Config{}, fmt.Errorf("GW_OPENAI_TUNNEL_ID and GW_OPENAI_TUNNEL_API_KEY must either both be set or both be omitted")
 	}
 	return cfg, nil
 }

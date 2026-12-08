@@ -14,6 +14,7 @@ import (
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpserver"
 	"github.com/dj-oyu/mcp-gateway/internal/oauth"
+	"github.com/dj-oyu/mcp-gateway/internal/openaitunnel"
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
 	"github.com/dj-oyu/mcp-gateway/internal/store"
 	"github.com/dj-oyu/mcp-gateway/internal/vfs"
@@ -71,6 +72,20 @@ func main() {
 	vfsExec := vfs.New(reg, disp, backendClient)
 	mcpSrv := mcpserver.New(vfsExec)
 
+	var tunnelRunner *openaitunnel.Runner
+	if cfg.OpenAITunnelID != "" {
+		tunnelRunner, err = openaitunnel.Start(ctx, openaitunnel.Config{
+			TunnelID:            cfg.OpenAITunnelID,
+			APIKey:              cfg.OpenAITunnelAPIKey,
+			OrganizationID:      cfg.OpenAITunnelOrgID,
+			ControlPlaneBaseURL: cfg.OpenAITunnelBaseURL,
+		}, vfsExec)
+		if err != nil {
+			log.Fatalf("openai tunnel start error: %v", err)
+		}
+		log.Printf("embedded OpenAI Secure MCP Tunnel started (tunnel_id=%s)", cfg.OpenAITunnelID)
+	}
+
 	// Public Listener (behind Tailscale Funnel :443)
 	pubMux := http.NewServeMux()
 	oauthSrv.RegisterRoutes(pubMux)
@@ -118,6 +133,7 @@ func main() {
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	tunnelRunner.Stop(shutCtx)
 	_ = pubHTTP.Shutdown(shutCtx)
 	_ = intHTTP.Shutdown(shutCtx)
 }
