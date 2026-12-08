@@ -1,0 +1,53 @@
+# Windows 11 `mcp-node-agent` 運用ガイド
+
+Windows 11 開発 PC 上で超軽量 Rust 製 `mcp-node-agent.exe`（約 360 KB）を常駐させ、配下の MCP サーバーを 1 コマンドで追加・削除するためのスクリプト群です。
+
+## 1. ビルド
+
+```powershell
+cargo build --release --manifest-path agent/Cargo.toml
+```
+
+## 2. バックグラウンド自動起動の登録（タスクスケジューラ）
+
+> `pi-sandbox` の `wslc`（WSL2）や `Sync-Strata` はログオン済みユーザーセッションで動くため、Session 0 の `SYSTEM` サービスではなく **ユーザー権限のタスクスケジューラ（ログオン時自動起動・ウィンドウ非表示・異常終了時 1 分おき自動再起動）** を使用します。
+
+```powershell
+.\deploy\windows\Install-WinNodeAgentTask.ps1 `
+  -GatewayURL "http://<gateway-tailnet-ip>:9780" `
+  -InternalToken "<GW_INTERNAL_TOKEN>"
+```
+
+解除する場合：
+
+```powershell
+.\deploy\windows\Install-WinNodeAgentTask.ps1 -Uninstall
+```
+
+## 3. MCP サーバーの追加・無効化・削除（無停止ホットリロード）
+
+```powershell
+# 一覧表示
+.\deploy\windows\mcp-node.ps1 list
+
+# stdio MCP サーバーを追加（例: pi-sandbox）
+.\deploy\windows\mcp-node.ps1 add-stdio `
+  -Name pi-sandbox `
+  -Command D:\apps\pi-sandbox\pi-proxy.exe `
+  -Args mcp-server
+
+# ローカル 127.0.0.1 HTTP MCP サーバーを追加（例: esp-device-broker-mcp）
+.\deploy\windows\mcp-node.ps1 add-http `
+  -Name esp-broker `
+  -TargetURL http://127.0.0.1:8765/tunnel/mcp `
+  -EnvFile "C:\Users\<user>\AppData\Local\DeviceBroker\gateway-broker.env" `
+  -EnvKey CARDPUTER_CLIENT_KEY
+
+# 一時停止 / 再開 / 削除（すべて数秒以内に Gateway へ即時反映）
+.\deploy\windows\mcp-node.ps1 disable -Name pi-sandbox
+.\deploy\windows\mcp-node.ps1 enable  -Name pi-sandbox
+.\deploy\windows\mcp-node.ps1 remove  -Name pi-sandbox
+
+# 稼働状態・RSS 確認
+.\deploy\windows\mcp-node.ps1 status
+```
