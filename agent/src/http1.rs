@@ -194,6 +194,78 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedUrl, String> {
     Ok(ParsedUrl { host, port, path })
 }
 
+/// Streams an HTTP/1.1 request to `base_url + subpath` and pipes the raw HTTP response
+/// directly back to `downstream` without buffering (supports SSE `text/event-stream`).
+pub fn proxy_http_stream(
+    req: &HttpRequest,
+    base_url: &str,
+    subpath: &str,
+    downstream: &mut TcpStream,
+) -> io::Result<()> {
+    let parsed = parse_http_url(base_url)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let addr_str = format!("{}:{}", parsed.host, parsed.port);
+    let addr = addr_str
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address"))?;
+
+    let mut upstream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    let _ = upstream.set_write_timeout(Some(Duration::from_secs(10)));
+    // Allow long-lived SSE streams without premature read timeouts.
+    let _ = upstream.set_read_timeout(None);
+    let _ = downstream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let host_hdr = if parsed.port == 80 {
+        parsed.host.clone()
+    } else {
+        format!("{}:{}", parsed.host, parsed.port)
+    };
+    let target_path = if subpath.is_empty() {
+        "/".to_string()
+    } else if subpath.starts_with('/') {
+        subpath.to_string()
+    } else {
+        format!("/{subpath}")
+    };
+
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        req.method, target_path, host_hdr
+    );
+    if !req.body.is_empty() {
+        head.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
+    }
+    for (k, v) in &req.headers {
+        match k.as_str() {
+            "content-type" | "accept" | "x-csrf-token" | "last-event-id" | "cache-control" => {
+                head.push_str(&format!("{k}: {v}\r\n"));
+            }
+            _ => {}
+        }
+    }
+    head.push_str("\r\n");
+    upstream.write_all(head.as_bytes())?;
+    if !req.body.is_empty() {
+        upstream.write_all(&req.body)?;
+    }
+    upstream.flush()?;
+
+    let mut buf = [0u8; 4096];
+    loop {
+        match upstream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                downstream.write_all(&buf[..n])?;
+                downstream.flush()?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
 pub fn tcp_health_check(raw_url: &str, timeout: Duration) -> bool {
     let Ok(parsed) = parse_http_url(raw_url) else {
         return false;

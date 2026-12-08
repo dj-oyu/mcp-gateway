@@ -50,6 +50,7 @@ type Prober interface {
 type RegisterRequest struct {
 	Name         string            `json:"name"`
 	URL          string            `json:"url"`
+	UIURL        string            `json:"ui_url,omitempty"`
 	AuthToken    string            `json:"auth_token,omitempty"`
 	Capabilities []string          `json:"capabilities,omitempty"`
 	TTLSec       int               `json:"ttl_sec"`
@@ -91,6 +92,7 @@ type ExposedResource struct {
 type ServerSnapshot struct {
 	Name       string            `json:"name"`
 	URL        string            `json:"url"`
+	UIURL      string            `json:"ui_url,omitempty"`
 	State      ServerState       `json:"state"`
 	ExpiresAt  time.Time         `json:"expires_at"`
 	TTLRemSec  int               `json:"ttl_remaining_sec"`
@@ -103,6 +105,7 @@ type ServerSnapshot struct {
 type serverEntry struct {
 	name      string
 	url       string
+	uiURL     string
 	authToken string
 	static    bool
 	state     ServerState
@@ -223,6 +226,7 @@ func (r *Registry) RegisterOrHeartbeat(req RegisterRequest) error {
 		if req.AuthToken != "" {
 			existing.authToken = req.AuthToken
 		}
+		existing.uiURL = req.UIURL
 		if existing.url != req.URL || existing.state == StateDegraded {
 			existing.url = req.URL
 			existing.state = StatePending
@@ -238,6 +242,7 @@ func (r *Registry) RegisterOrHeartbeat(req RegisterRequest) error {
 		r.servers[req.Name] = &serverEntry{
 			name:      req.Name,
 			url:       req.URL,
+			uiURL:     req.UIURL,
 			authToken: req.AuthToken,
 			state:     StatePending,
 			expiresAt: expiresAt,
@@ -349,6 +354,7 @@ func snapshotFromEntry(e *serverEntry, now time.Time) ServerSnapshot {
 	return ServerSnapshot{
 		Name:      e.name,
 		URL:       e.url,
+		UIURL:     e.uiURL,
 		State:     e.state,
 		ExpiresAt: e.expiresAt,
 		TTLRemSec: rem,
@@ -471,6 +477,21 @@ func resourcePathName(res ResourceDef) string {
 		return strings.TrimLeft(res.Name, "/")
 	}
 	return strings.TrimLeft(res.URI, "/")
+}
+
+// GetServerUIURL returns the upstream UI URL for an Online, unexpired server.
+func (r *Registry) GetServerUIURL(name string) (string, bool) {
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e, ok := r.servers[name]
+	if !ok || e.uiURL == "" {
+		return "", false
+	}
+	if e.state != StateOnline || (!e.static && !now.Before(e.expiresAt)) {
+		return "", false
+	}
+	return e.uiURL, true
 }
 
 func (r *Registry) RegisterInternalRoutes(mux *http.ServeMux) {

@@ -86,6 +86,23 @@ type RefreshToken struct {
 	CreatedAt  time.Time
 }
 
+type UILoginState struct {
+	State     string
+	Nonce     string
+	ReturnTo  string
+	ExpiresAt time.Time
+	Used      bool
+}
+
+type UISession struct {
+	SessionHash string
+	Subject     string
+	CSRFToken   string
+	ExpiresAt   time.Time
+	Revoked     bool
+	CreatedAt   time.Time
+}
+
 type Store struct {
 	db *sql.DB
 }
@@ -151,6 +168,23 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
     parent_hash TEXT NOT NULL DEFAULT '',
     expires_at INTEGER NOT NULL,
     used INTEGER NOT NULL DEFAULT 0,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ui_login_states (
+    state TEXT PRIMARY KEY,
+    nonce TEXT NOT NULL,
+    return_to TEXT NOT NULL DEFAULT '/ui/',
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ui_sessions (
+    session_hash TEXT PRIMARY KEY,
+    subject TEXT NOT NULL,
+    csrf_token TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
@@ -530,4 +564,97 @@ func (s *Store) RevokeToken(ctx context.Context, tokenHash string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// --- WebUI OIDC login states & sessions ---
+
+func (s *Store) CreateUILoginState(ctx context.Context, st UILoginState) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO ui_login_states (state, nonce, return_to, expires_at, used)
+		VALUES (?, ?, ?, ?, 0)
+	`, st.State, st.Nonce, st.ReturnTo, st.ExpiresAt.Unix())
+	return err
+}
+
+// ConsumeUILoginState atomically marks a UI login state as used and returns it.
+func (s *Store) ConsumeUILoginState(ctx context.Context, state string, now time.Time) (UILoginState, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return UILoginState{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var st UILoginState
+	var expUnix int64
+	var used int
+	err = tx.QueryRowContext(ctx, `
+		SELECT state, nonce, return_to, expires_at, used
+		FROM ui_login_states WHERE state = ?
+	`, state).Scan(&st.State, &st.Nonce, &st.ReturnTo, &expUnix, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UILoginState{}, ErrNotFound
+	}
+	if err != nil {
+		return UILoginState{}, err
+	}
+	st.ExpiresAt = time.Unix(expUnix, 0)
+	st.Used = used != 0
+	if st.Used {
+		return UILoginState{}, ErrAlreadyUsed
+	}
+	if !now.Before(st.ExpiresAt) {
+		return UILoginState{}, ErrExpired
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE ui_login_states SET used = 1 WHERE state = ? AND used = 0`, state)
+	if err != nil {
+		return UILoginState{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n != 1 {
+		return UILoginState{}, ErrAlreadyUsed
+	}
+	if err := tx.Commit(); err != nil {
+		return UILoginState{}, err
+	}
+	st.Used = true
+	return st, nil
+}
+
+func (s *Store) CreateUISession(ctx context.Context, sess UISession) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO ui_sessions (session_hash, subject, csrf_token, expires_at, revoked, created_at)
+		VALUES (?, ?, ?, ?, 0, ?)
+	`, sess.SessionHash, sess.Subject, sess.CSRFToken, sess.ExpiresAt.Unix(), sess.CreatedAt.Unix())
+	return err
+}
+
+func (s *Store) GetUISession(ctx context.Context, sessionHash string, now time.Time) (UISession, error) {
+	var sess UISession
+	var expUnix, createdUnix int64
+	var revoked int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT session_hash, subject, csrf_token, expires_at, revoked, created_at
+		FROM ui_sessions WHERE session_hash = ?
+	`, sessionHash).Scan(&sess.SessionHash, &sess.Subject, &sess.CSRFToken, &expUnix, &revoked, &createdUnix)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UISession{}, ErrNotFound
+	}
+	if err != nil {
+		return UISession{}, err
+	}
+	sess.ExpiresAt = time.Unix(expUnix, 0)
+	sess.CreatedAt = time.Unix(createdUnix, 0)
+	sess.Revoked = revoked != 0
+	if sess.Revoked {
+		return UISession{}, ErrRevoked
+	}
+	if !now.Before(sess.ExpiresAt) {
+		return UISession{}, ErrExpired
+	}
+	return sess, nil
+}
+
+func (s *Store) RevokeUISession(ctx context.Context, sessionHash string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE ui_sessions SET revoked = 1 WHERE session_hash = ?`, sessionHash)
+	return err
 }

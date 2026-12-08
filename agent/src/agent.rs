@@ -1,8 +1,12 @@
 use crate::config::{AgentConfig, ServerConfig, load_conf_dir};
-use crate::http1::{HttpRequest, HttpResponse, send_http_request, tcp_health_check};
+use crate::http1::{
+    HttpRequest, HttpResponse, proxy_http_stream, send_http_request, tcp_health_check,
+    write_response,
+};
 use crate::stdio::StdioBackend;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -149,7 +153,12 @@ impl NodeAgent {
                 } else {
                     format!("{}/mcp/{}", self.cfg.advertise_base_url, cfg.name)
                 };
-                match self.send_register(&cfg.name, &adv_url, cfg.effective_ttl()) {
+                let ui_adv = if cfg.ui_url.is_empty() {
+                    None
+                } else {
+                    Some(format!("{}/ui/{}", self.cfg.advertise_base_url, cfg.name))
+                };
+                match self.send_register(&cfg.name, &adv_url, ui_adv.as_deref(), cfg.effective_ttl()) {
                     Ok(()) => {
                         if let Ok(mut m) = self.entries.lock() {
                             if let Some(e) = m.get_mut(&name) {
@@ -183,6 +192,56 @@ impl NodeAgent {
                 }
             }
         }
+    }
+
+    pub fn handle_connection(&self, req: &HttpRequest, stream: &mut TcpStream) {
+        if let Some(rest) = req.path.strip_prefix("/ui/") {
+            if !self.cfg.internal_token.is_empty() {
+                let want = format!("Bearer {}", self.cfg.internal_token);
+                let ok = req
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "authorization" && v == &want);
+                if !ok {
+                    let _ = write_response(stream, &HttpResponse::text(401, "unauthorized\n"));
+                    return;
+                }
+            }
+            let (name, subpath) = match rest.find(['/', '?']) {
+                Some(idx) => {
+                    let (n, tail) = rest.split_at(idx);
+                    if tail.starts_with('?') {
+                        (n, format!("/{tail}"))
+                    } else {
+                        (n, tail.to_string())
+                    }
+                }
+                None => (rest, "/".to_string()),
+            };
+            if subpath.split('/').any(|seg| seg == "..") {
+                let _ = write_response(stream, &HttpResponse::text(400, "invalid path\n"));
+                return;
+            }
+            let ui_target = self
+                .entries
+                .lock()
+                .ok()
+                .and_then(|m| m.get(name).map(|e| e.cfg.ui_url.clone()))
+                .filter(|u| !u.is_empty());
+            let Some(base_url) = ui_target else {
+                let _ = write_response(stream, &HttpResponse::text(404, "ui not configured\n"));
+                return;
+            };
+            if let Err(e) = proxy_http_stream(req, &base_url, &subpath, stream) {
+                let _ = write_response(
+                    stream,
+                    &HttpResponse::text(502, &format!("ui proxy error: {e}\n")),
+                );
+            }
+            return;
+        }
+        let resp = self.handle_http(req);
+        let _ = write_response(stream, &resp);
     }
 
     pub fn handle_http(&self, req: &HttpRequest) -> HttpResponse {
@@ -264,14 +323,23 @@ impl NodeAgent {
         }
     }
 
-    fn send_register(&self, name: &str, adv_url: &str, ttl_sec: u32) -> Result<(), String> {
+    fn send_register(
+        &self,
+        name: &str,
+        adv_url: &str,
+        ui_url: Option<&str>,
+        ttl_sec: u32,
+    ) -> Result<(), String> {
         let url = format!("{}/internal/register", self.cfg.gateway_url);
-        let body = serde_json::to_vec(&json!({
+        let mut payload = json!({
             "name": name,
             "url": adv_url,
             "ttl_sec": ttl_sec
-        }))
-        .map_err(|e| e.to_string())?;
+        });
+        if let Some(u) = ui_url {
+            payload["ui_url"] = json!(u);
+        }
+        let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
 
         let auth_val = format!("Bearer {}", self.cfg.internal_token);
         let mut hdrs = vec![("Content-Type", "application/json")];
@@ -459,6 +527,111 @@ mod tests {
 
         agent.shutdown();
         assert!(registered.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ui_proxy_enforces_token_and_strips_cookies() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mcp-node-agent-ui-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let conf_dir = tmp.join("conf.d");
+        fs::create_dir_all(&conf_dir).unwrap();
+
+        // Fake loopback WebUI server
+        let ui_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ui_addr = ui_listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in ui_listener.incoming().flatten() {
+                let mut stream = stream;
+                if let Ok(req) = read_request(&stream) {
+                    let has_cookie = req.headers.iter().any(|(k, _)| k == "cookie");
+                    let body = format!("path={} cookie={}", req.path, has_cookie);
+                    let _ = write_response(&mut stream, &HttpResponse::text(200, &body));
+                }
+            }
+        });
+
+        let spawner: StdioSpawner = Arc::new(|_, _, _| Err("unused".to_string()));
+        let agent = Arc::new(NodeAgent::with_spawner(
+            AgentConfig {
+                gateway_url: "http://127.0.0.1:1".to_string(),
+                internal_token: "secret-tok".to_string(),
+                listen_addr: "127.0.0.1:0".to_string(),
+                advertise_base_url: "http://127.0.0.1:9800".to_string(),
+                conf_dir: conf_dir.clone(),
+                reconcile_interval_secs: 2,
+                heartbeat_interval_secs: 10,
+            },
+            spawner,
+        ));
+        fs::write(
+            conf_dir.join("broker.json"),
+            serde_json::to_string(&json!({
+                "name": "broker",
+                "transport": "http_proxy",
+                "target_url": format!("http://{ui_addr}/mcp"),
+                "ui_url": format!("http://{ui_addr}")
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        agent.reconcile();
+
+        let agent_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let agent_addr = agent_listener.local_addr().unwrap();
+        let a = Arc::clone(&agent);
+        thread::spawn(move || {
+            for stream in agent_listener.incoming().flatten() {
+                let mut stream = stream;
+                if let Ok(req) = read_request(&stream) {
+                    a.handle_connection(&req, &mut stream);
+                }
+            }
+        });
+
+        // 1. Unauthorized -> 401
+        let r1 = send_http_request(
+            "GET",
+            &format!("http://{agent_addr}/ui/broker/api/state"),
+            &[],
+            &[],
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(r1.status, 401);
+
+        // 2. Traversal -> 400
+        let r2 = send_http_request(
+            "GET",
+            &format!("http://{agent_addr}/ui/broker/../secret"),
+            &[("Authorization", "Bearer secret-tok")],
+            &[],
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(r2.status, 400);
+
+        // 3. Authorized -> 200, cookie stripped
+        let r3 = send_http_request(
+            "GET",
+            &format!("http://{agent_addr}/ui/broker/api/state?x=1"),
+            &[
+                ("Authorization", "Bearer secret-tok"),
+                ("Cookie", "mcp_ui_session=should-never-leak"),
+            ],
+            &[],
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(r3.status, 200);
+        assert_eq!(
+            String::from_utf8_lossy(&r3.body),
+            "path=/api/state?x=1 cookie=false"
+        );
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

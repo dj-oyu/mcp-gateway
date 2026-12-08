@@ -5,7 +5,7 @@ mod stdio;
 
 use crate::agent::NodeAgent;
 use crate::config::AgentConfig;
-use crate::http1::{read_request, write_response};
+use crate::http1::read_request;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
@@ -64,8 +64,7 @@ fn main() {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
             if let Ok(req) = read_request(&stream) {
-                let resp = req_agent.handle_http(&req);
-                let _ = write_response(&mut stream, &resp);
+                req_agent.handle_connection(&req, &mut stream);
             }
         });
     }

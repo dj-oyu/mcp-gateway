@@ -18,6 +18,7 @@ import (
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
 	"github.com/dj-oyu/mcp-gateway/internal/store"
 	"github.com/dj-oyu/mcp-gateway/internal/vfs"
+	"github.com/dj-oyu/mcp-gateway/internal/webui"
 )
 
 func main() {
@@ -88,7 +89,18 @@ func main() {
 
 	// Public Listener (behind Tailscale Funnel :443)
 	pubMux := http.NewServeMux()
+	uiSrv := webui.NewServer(webui.Config{
+		IssuerURL:        cfg.IssuerURL,
+		AllowedGoogleSub: cfg.AllowedGoogleSub,
+		InternalToken:    cfg.InternalToken,
+		Store:            st,
+		OIDC:             googleOIDC,
+		Registry:         reg,
+		Dispatcher:       disp,
+	})
+	oauthSrv.SetUICallback(uiSrv.HandleCallback)
 	oauthSrv.RegisterRoutes(pubMux)
+	uiSrv.RegisterRoutes(pubMux)
 	pubMux.Handle("/mcp", oauthSrv.RequireBearer(mcpSrv))
 	pubMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

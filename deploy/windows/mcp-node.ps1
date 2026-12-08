@@ -19,6 +19,7 @@ param(
     [string]$Command = "",
     [string[]]$Args = @(),
     [string]$TargetURL = "",
+    [string]$UIURL = "",
     [string]$EnvFile = "",
     [string]$EnvKey = "MCP_AUTH_TOKEN",
     [int]$TTLSec = 30,
@@ -89,6 +90,9 @@ switch ($Action) {
             transport  = "http_proxy"
             target_url = $TargetURL
             ttl_sec    = $TTLSec
+        }
+        if ($UIURL) {
+            $cfg["ui_url"] = $UIURL
         }
         if ($EnvFile) {
             $cfg["env_file"] = $EnvFile

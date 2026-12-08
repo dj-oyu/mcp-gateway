@@ -50,6 +50,12 @@ type Server struct {
 	store            *store.Store
 	oidc             OIDCProvider
 	now              func() time.Time
+	uiCallback       http.HandlerFunc
+}
+
+// SetUICallback registers a handler for Google OIDC callbacks whose state starts with "ui.".
+func (s *Server) SetUICallback(fn http.HandlerFunc) {
+	s.uiCallback = fn
 }
 
 type subjectCtxKey struct{}
@@ -251,6 +257,10 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	internalState := q.Get("state")
+	if strings.HasPrefix(internalState, "ui.") && s.uiCallback != nil {
+		s.uiCallback(w, r)
+		return
+	}
 	googleCode := q.Get("code")
 
 	authReq, err := s.store.ConsumeAuthRequest(r.Context(), internalState, s.now())
