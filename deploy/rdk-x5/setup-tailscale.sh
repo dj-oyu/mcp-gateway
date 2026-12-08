@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PUBLIC_PORT="${1:-8080}"
+PUBLIC_PORT="${1:-8780}"
 
 if ! command -v tailscale >/dev/null 2>&1; then
   echo "ERROR: tailscale CLI not found." >&2
@@ -24,7 +24,7 @@ if [ "$CURRENT_SERVE" != "{}" ] && ! echo "$CURRENT_SERVE" | grep -q "127.0.0.1:
   exit 1
 fi
 
-echo "[tailscale] Enabling persistent Funnel :443 -> http://127.0.0.1:${PUBLIC_PORT} (Internal :9090 stays Tailnet-only)..."
+echo "[tailscale] Enabling persistent Funnel :443 -> http://127.0.0.1:${PUBLIC_PORT} (Internal :9780 stays Tailnet-only)..."
 sudo tailscale funnel --bg "${PUBLIC_PORT}"
 
 echo "[tailscale] Current Funnel status:"
@@ -39,5 +39,5 @@ if [ -n "$TS_DNS" ]; then
   echo "  GW_ISSUER_URL=https://${TS_DNS}"
 fi
 if [ -n "$TS_IP" ]; then
-  echo "  GW_INTERNAL_ADDR=${TS_IP}:9090"
+  echo "  GW_INTERNAL_ADDR=${TS_IP}:9780"
 fi

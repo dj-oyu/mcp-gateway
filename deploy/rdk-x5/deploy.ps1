@@ -54,10 +54,10 @@ sudo systemctl enable mcp-gateway.service
 ssh $HostAlias $remoteCmd
 
 if ($EnableFunnel) {
-    Write-Host "[4/5] Configuring persistent Tailscale Funnel (:443 -> 127.0.0.1:8080) on $HostAlias..." -ForegroundColor Cyan
-    ssh $HostAlias "/usr/local/bin/mcp-gateway-setup-tailscale 8080"
+    Write-Host "[4/5] Configuring persistent Tailscale Funnel (:443 -> 127.0.0.1:8780) on $HostAlias..." -ForegroundColor Cyan
+    ssh $HostAlias "/usr/local/bin/mcp-gateway-setup-tailscale 8780"
 } else {
-    Write-Host "[4/5] Tailscale Funnel skipped (pass -EnableFunnel to configure :443 -> 8080)." -ForegroundColor Yellow
+    Write-Host "[4/5] Tailscale Funnel skipped (pass -EnableFunnel to configure :443 -> 8780)." -ForegroundColor Yellow
 }
 
 if (-not $SkipRestart) {
