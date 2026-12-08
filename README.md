@@ -5,8 +5,8 @@
 ## 主な特徴
 
 - **OAuth 2.1 + Google OIDC（単一 `sub` 許可）**: DCR (`/register`)・PKCE `S256` 必須・Refresh Token Rotation＋再利用検知（ファミリー全失効）・RFC 9728 メタデータ・SQLite WAL 永続化。
-- **動的ディスカバリー（Tailnet 限定 `:9090`）**: `POST /internal/register` で Windows 開発 PC 上の MCP ワーカー（`esp-device-broker-mcp`, `pi-sandbox` 等）を Heartbeat / TTL 管理。期限切れ時は自動アンマウント、ツール名衝突時は `<server>:<tool>` へ決定論的に名前修飾。
-- **ローカル stdio MCP サーバー常駐マウント**: `GW_STDIO_SERVERS` により `esp32s3-hw-mcp` 等の stdio MCP サーバーを SBC 上で 24/365 マウント（内部 `jsonrpc.id` デマルチプレクスで並列混信ゼロ）。
+- **動的ディスカバリー（Tailnet 限定 `:9780`）**: `mcp-gateway` 本体は子プロセスを一切 `exec` せず、`POST /internal/register`（Heartbeat / TTL）で Tailnet / LAN 上の HTTP MCP バックエンドを自動発見・自動アンマウント。ツール名衝突時は `<server>:<tool>` へ決定論的に名前修飾。
+- **超軽量 Rust 製ホスト常駐エージェント（`agent/` → `mcp-node-agent`）**: `tokio` なし・`serde` + `serde_json` のみの最小構成（バイナリ ~1 MB / 常駐 RSS 数 MB、RAII ガードでリーク防止）。各ホストの `conf.d/*.json` を無停止ホットリロードし、既存 MCP サーバーを 1 行も改変せずに stdio→HTTP 変換・ローカル HTTP 中継・Heartbeat／即時 `DELETE` を代行。
 - **Unix-like VFS `/mcp` & 単一ツール `mcp_exec`**: クライアントへ公開するツールを `mcp_exec` 1 本に集約し、`ls` / `grep` / `find` / `cat` / `head` / `tail` / `/mcp/tools/<name>` / `wait` / `kill` / `|` パイプで動的にツールを発見・実行。画像コンテンツ（M5Stack キャプチャ等）もそのまま透過。
 - **並列レーン＆非同期ジョブ**: 読み取り並列・サーバー間並列・同一ワークスペース変更の `KeyedMutex` 直列化、Long Polling `wait` と冪等 `kill`。
 - **形式仕様（Quint）＋ Red-Green TDD**: 状態遷移と安全性不変条件を [spec/quint/](spec/quint/) で機械検証済み。

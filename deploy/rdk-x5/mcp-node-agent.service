@@ -1,0 +1,26 @@
+[Unit]
+Description=MCP Node Agent (conf.d hot-reload, stdio->HTTP bridge, Heartbeat discovery)
+After=network-online.target tailscaled.service mcp-gateway.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=sunrise
+Group=sunrise
+Environment="HOME=/home/sunrise"
+Environment="PATH=/home/sunrise/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+EnvironmentFile=/etc/mcp-node-agent/node-agent.env
+ExecStart=/usr/local/bin/mcp-node-agent
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Hardening (allows uvx cache/data for local stdio MCP servers)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/sunrise/.cache /home/sunrise/.local/share/uv
+
+[Install]
+WantedBy=multi-user.target

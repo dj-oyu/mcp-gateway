@@ -1,19 +1,12 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 )
-
-type StdioServerConfig struct {
-	Name    string   `json:"name"`
-	Command string   `json:"command"`
-	Args    []string `json:"args,omitempty"`
-}
 
 type Config struct {
 	PublicAddr         string
@@ -26,7 +19,6 @@ type Config struct {
 	InternalToken      string
 	ProbeTimeout       time.Duration
 	JobRetention       time.Duration
-	StdioServers       []StdioServerConfig
 }
 
 func LoadFromEnv() (Config, error) {
@@ -58,11 +50,6 @@ func LoadFromEnv() (Config, error) {
 	}
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
-	}
-	if rawStdio := strings.TrimSpace(os.Getenv("GW_STDIO_SERVERS")); rawStdio != "" {
-		if err := json.Unmarshal([]byte(rawStdio), &cfg.StdioServers); err != nil {
-			return Config{}, fmt.Errorf("invalid GW_STDIO_SERVERS JSON: %w", err)
-		}
 	}
 	return cfg, nil
 }

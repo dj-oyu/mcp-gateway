@@ -23,9 +23,9 @@ Windows PC 上の各 MCP ワーカー（`esp-device-broker-mcp`, `pi-sandbox` �
 ```
 - `auth_token`（任意）: Gateway → バックエンド間リクエストに `Authorization: Bearer <auth_token>` として付与される秘密トークン（`esp-device-broker-mcp` の `remote_mcp` キー等）。`/mcp/status` および `/internal/status` には **絶対に露出しない**。
 
-### 1.1b ローカル stdio MCP サーバーの常駐マウント（`esp32s3-hw-mcp` 等）
-- SBC ローカルで動作する stdio MCP サーバー（例: `esp32s3-hw-mcp`）を、環境変数 `GW_STDIO_SERVERS`（JSON 配列 `[{"name":"esp32s3-hw","command":"uvx","args":[...]}]`）で静的にマウントできる。
-- stdio クライアントは単調増加する内部 `jsonrpc.id` を採番して `pending[id] = chan rpcResponse` でデマルチプレクスし、並列呼び出し時の混信を防ぐ。Windows PC スリープ中も 24/365 オンラインを維持する。
+### 1.1b ホスト常駐エージェント (`mcp-node-agent`) との連携
+- `mcp-gateway` 本体は配下 MCP サーバーのプロセス管理（`exec`）を一切行わない。
+- ローカル stdio MCP サーバー（`esp32s3-hw-mcp` 等）や `127.0.0.1` バインドの外部 HTTP MCP サーバー（`esp-device-broker-mcp` 等）は、各ホスト上で稼働する独立プロセス `mcp-node-agent`（[`04-node-agent.md`](./04-node-agent.md)）が HTTP 化／中継および Heartbeat（`POST /internal/register`）・即時 `DELETE` を担う。
 
 #### バリデーション
 - `name`: `^[a-z0-9][a-z0-9_-]{0,31}$`（小文字英数字・ハイフン・アンダースコアのみ。パス区切り `/` や `:` は禁止）

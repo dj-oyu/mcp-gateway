@@ -23,6 +23,9 @@ coverage.txt
 # Quint CLI local dependencies
 spec/quint/node_modules/
 
+# Rust build artifacts
+agent/target/
+
 # OS & Editor files
 .DS_Store
 Thumbs.db

@@ -106,6 +106,15 @@ func (c *StdioClient) readLoop(stdout io.Reader) {
 	}
 }
 
+func (c *StdioClient) IsAlive() bool {
+	select {
+	case <-c.closedCh:
+		return false
+	default:
+		return true
+	}
+}
+
 func (c *StdioClient) Close() error {
 	_ = c.stdin.Close()
 	if c.cmd != nil && c.cmd.Process != nil {

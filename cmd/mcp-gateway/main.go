@@ -46,30 +46,15 @@ func main() {
 		OIDC:             googleOIDC,
 	})
 
-	httpBackend := mcpclient.New(&http.Client{Timeout: 5 * time.Minute})
-	backendRouter := mcpclient.NewRouter(httpBackend)
-	defer backendRouter.CloseAllStdio()
-
+	backendClient := mcpclient.New(&http.Client{Timeout: 5 * time.Minute})
 	reg := registry.New(registry.Config{
-		Prober:        backendRouter,
+		Prober:        backendClient,
 		ProbeTimeout:  cfg.ProbeTimeout,
 		InternalToken: cfg.InternalToken,
 	})
 	reg.StartSweeper(ctx, time.Second)
 
-	for _, sc := range cfg.StdioServers {
-		stdioCli, err := mcpclient.StartStdio(ctx, sc.Command, sc.Args...)
-		if err != nil {
-			log.Fatalf("start stdio server %q: %v", sc.Name, err)
-		}
-		backendRouter.RegisterStdio(sc.Name, stdioCli)
-		if err := reg.RegisterStatic(sc.Name, "stdio://"+sc.Name); err != nil {
-			log.Fatalf("register static stdio server %q: %v", sc.Name, err)
-		}
-		log.Printf("mounted local stdio MCP server: %s (%s)", sc.Name, sc.Command)
-	}
-
-	disp := dispatcher.New(backendRouter, cfg.JobRetention)
+	disp := dispatcher.New(backendClient, cfg.JobRetention)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -83,7 +68,7 @@ func main() {
 		}
 	}()
 
-	vfsExec := vfs.New(reg, disp, backendRouter)
+	vfsExec := vfs.New(reg, disp, backendClient)
 	mcpSrv := mcpserver.New(vfsExec)
 
 	// Public Listener (behind Tailscale Funnel :443)
