@@ -21,7 +21,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/mcp-gateway /home/sunrise/.cache
+ReadWritePaths=/var/lib/mcp-gateway /home/sunrise/.cache /home/sunrise/.local/share/uv
 
 [Install]
 WantedBy=multi-user.target
