@@ -11,7 +11,6 @@ param(
     [string]$GatewayURL = "",
     [string]$InternalToken = $env:GW_INTERNAL_TOKEN,
     [int]$ListenPort = 9800,
-    [string]$AllowedLocalRoot = "D:\vscode",
     [switch]$Uninstall
 )
 
@@ -47,7 +46,6 @@ $EnvFile = Join-Path $DataDir "node-agent.env"
     "GW_INTERNAL_TOKEN=$InternalToken"
     "NODE_LISTEN_PORT=$ListenPort"
     "NODE_CONF_DIR=$ConfDir"
-    "PI_ALLOWED_LOCAL_ROOT=$AllowedLocalRoot"
 ) | Set-Content -Path $EnvFile -Encoding UTF8
 
 # Lightweight runner script that reads node-agent.env and resolves current Tailnet IP on each logon

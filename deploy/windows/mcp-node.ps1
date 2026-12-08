@@ -20,7 +20,7 @@ param(
     [string[]]$Args = @(),
     [string]$TargetURL = "",
     [string]$EnvFile = "",
-    [string]$EnvKey = "CARDPUTER_CLIENT_KEY",
+    [string]$EnvKey = "MCP_AUTH_TOKEN",
     [int]$TTLSec = 30,
     [string]$ConfDir = ""
 )

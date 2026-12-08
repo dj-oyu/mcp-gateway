@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub type StdioSpawner =
-    Arc<dyn Fn(&str, &[String]) -> Result<Arc<StdioBackend>, String> + Send + Sync>;
+pub type StdioSpawner = Arc<
+    dyn Fn(&str, &[String], &BTreeMap<String, String>) -> Result<Arc<StdioBackend>, String>
+        + Send
+        + Sync,
+>;
 
 struct ManagedEntry {
     cfg: ServerConfig,
@@ -24,7 +27,7 @@ pub struct NodeAgent {
 impl NodeAgent {
     pub fn new(cfg: AgentConfig) -> Self {
         let spawner: StdioSpawner =
-            Arc::new(|cmd, args| StdioBackend::spawn(cmd, args).map(Arc::new));
+            Arc::new(|cmd, args, env| StdioBackend::spawn(cmd, args, env).map(Arc::new));
         Self::with_spawner(cfg, spawner)
     }
 
@@ -80,7 +83,7 @@ impl NodeAgent {
             }
 
             let stdio = if want.transport == "stdio" {
-                match (self.spawner)(&want.command, &want.args) {
+                match (self.spawner)(&want.command, &want.args, &want.env) {
                     Ok(s) => Some(s),
                     Err(e) => {
                         eprintln!("mcp-node-agent: failed to start stdio '{name}': {e}");
@@ -169,7 +172,7 @@ impl NodeAgent {
                 }
                 // Auto-restart crashed stdio child
                 if cfg.transport == "stdio" {
-                    if let Ok(restarted) = (self.spawner)(&cfg.command, &cfg.args) {
+                    if let Ok(restarted) = (self.spawner)(&cfg.command, &cfg.args, &cfg.env) {
                         if let Ok(mut m) = self.entries.lock() {
                             if let Some(e) = m.get_mut(&name) {
                                 e.stdio = Some(restarted);
@@ -370,7 +373,7 @@ mod tests {
         fs::write(&env_file, "CARDPUTER_CLIENT_KEY=cpk_secret_123\n").unwrap();
 
         // 3. Create NodeAgent with in-memory TCP pair mocking stdio backend
-        let spawner: StdioSpawner = Arc::new(|_, _| {
+        let spawner: StdioSpawner = Arc::new(|_, _, _| {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             let a = l.local_addr().unwrap();
             thread::spawn(move || {

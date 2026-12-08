@@ -14,6 +14,8 @@ pub struct ServerConfig {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
     pub target_url: String,
     #[serde(default)]
     pub env_file: String,
@@ -54,7 +56,7 @@ impl ServerConfig {
             return None;
         }
         let want_key = if self.env_key.is_empty() {
-            "CARDPUTER_CLIENT_KEY"
+            "MCP_AUTH_TOKEN"
         } else {
             self.env_key.as_str()
         };
