@@ -48,6 +48,7 @@ type Server struct {
 	reg              *registry.Registry
 	disp             *dispatcher.Dispatcher
 	now              func() time.Time
+	loginLimiter     *oauth.RateLimiter
 }
 
 func NewServer(cfg Config) *Server {
@@ -66,6 +67,7 @@ func NewServer(cfg Config) *Server {
 		reg:              cfg.Registry,
 		disp:             cfg.Dispatcher,
 		now:              clock,
+		loginLimiter:     oauth.NewRateLimiter(20, 60, time.Minute, clock),
 	}
 }
 
@@ -82,6 +84,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.loginLimiter.Allow(r) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 	rawState, err := randomToken(24)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)

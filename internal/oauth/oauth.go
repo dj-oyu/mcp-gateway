@@ -51,6 +51,8 @@ type Server struct {
 	oidc             OIDCProvider
 	now              func() time.Time
 	uiCallback       http.HandlerFunc
+	registerLimiter  *RateLimiter
+	authorizeLimiter *RateLimiter
 }
 
 // SetUICallback registers a handler for Google OIDC callbacks whose state starts with "ui.".
@@ -76,6 +78,8 @@ func NewServer(cfg Config) *Server {
 		store:            cfg.Store,
 		oidc:             cfg.OIDC,
 		now:              clock,
+		registerLimiter:  NewRateLimiter(10, 30, time.Minute, clock),
+		authorizeLimiter: NewRateLimiter(20, 60, time.Minute, clock),
 	}
 }
 
@@ -140,6 +144,10 @@ func (s *Server) handleAuthServerMetadata(w http.ResponseWriter, _ *http.Request
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if !s.registerLimiter.Allow(r) {
+		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "rate limit exceeded")
+		return
+	}
 	var req struct {
 		ClientName              string   `json:"client_name"`
 		RedirectURIs            []string `json:"redirect_uris"`
@@ -198,6 +206,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeLimiter.Allow(r) {
+		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "rate limit exceeded")
+		return
+	}
 	q := r.URL.Query()
 	clientID := q.Get("client_id")
 	redirectURI := q.Get("redirect_uri")

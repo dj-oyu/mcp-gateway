@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -103,8 +104,16 @@ type UISession struct {
 	CreatedAt   time.Time
 }
 
+const (
+	maxEphemeralStates = 64
+	maxDCRClients      = 32
+)
+
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	mu       sync.Mutex
+	authReqs map[string]AuthRequest
+	uiStates map[string]UILoginState
 }
 
 const schemaSQL = `
@@ -218,7 +227,11 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{
+		db:       db,
+		authReqs: make(map[string]AuthRequest),
+		uiStates: make(map[string]UILoginState),
+	}, nil
 }
 
 func (s *Store) Close() error {
@@ -234,12 +247,43 @@ func (s *Store) CreateClient(ctx context.Context, c Client) error {
 	if authMethod == "" {
 		authMethod = "none"
 	}
-	_, err = s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Cap total DCR rows to prevent unbounded microSD growth from CT-log scanners.
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_clients`).Scan(&count); err != nil {
+		return err
+	}
+	if count >= maxDCRClients {
+		// Evict oldest unused clients (those with no active token family).
+		excess := count - maxDCRClients + 1
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM oauth_clients WHERE client_id IN (
+				SELECT c.client_id FROM oauth_clients c
+				WHERE NOT EXISTS (
+					SELECT 1 FROM oauth_token_families f
+					WHERE f.client_id = c.client_id AND f.revoked = 0
+				)
+				ORDER BY c.created_at ASC
+				LIMIT ?
+			)
+		`, excess); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, token_endpoint_auth_method, created_at)
 		 VALUES (?, ?, ?, ?, ?)`,
 		c.ClientID, c.ClientName, string(rawURIs), authMethod, c.CreatedAt.Unix(),
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) GetClient(ctx context.Context, clientID string) (Client, error) {
@@ -264,56 +308,50 @@ func (s *Store) GetClient(ctx context.Context, clientID string) (Client, error) 
 	return c, nil
 }
 
-func (s *Store) CreateAuthRequest(ctx context.Context, req AuthRequest) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO oauth_auth_requests
-		 (state, client_id, redirect_uri, code_challenge, code_challenge_method, scope, client_state, oidc_nonce, resource, expires_at, consumed)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-		req.State, req.ClientID, req.RedirectURI, req.CodeChallenge, req.CodeChallengeMethod,
-		req.Scope, req.ClientState, req.OIDCNonce, req.Resource, req.ExpiresAt.Unix(),
-	)
-	return err
+// CreateAuthRequest stores short-lived OIDC login handshakes in bounded RAM (zero microSD wear).
+func (s *Store) CreateAuthRequest(_ context.Context, req AuthRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, v := range s.authReqs {
+		if v.Consumed || !now.Before(v.ExpiresAt) {
+			delete(s.authReqs, k)
+		}
+	}
+	if len(s.authReqs) >= maxEphemeralStates {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range s.authReqs {
+			if oldestKey == "" || v.ExpiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.authReqs, oldestKey)
+		}
+	}
+	req.Consumed = false
+	s.authReqs[req.State] = req
+	return nil
 }
 
-func (s *Store) ConsumeAuthRequest(ctx context.Context, state string, now time.Time) (AuthRequest, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return AuthRequest{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var req AuthRequest
-	var expiresAt int64
-	var consumed int
-	err = tx.QueryRowContext(ctx,
-		`SELECT state, client_id, redirect_uri, code_challenge, code_challenge_method, scope, client_state, oidc_nonce, resource, expires_at, consumed
-		 FROM oauth_auth_requests WHERE state = ?`,
-		state,
-	).Scan(
-		&req.State, &req.ClientID, &req.RedirectURI, &req.CodeChallenge, &req.CodeChallengeMethod,
-		&req.Scope, &req.ClientState, &req.OIDCNonce, &req.Resource, &expiresAt, &consumed,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *Store) ConsumeAuthRequest(_ context.Context, state string, now time.Time) (AuthRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	req, ok := s.authReqs[state]
+	if !ok {
 		return AuthRequest{}, ErrNotFound
 	}
-	if err != nil {
-		return AuthRequest{}, err
-	}
-	req.ExpiresAt = time.Unix(expiresAt, 0)
-	req.Consumed = consumed != 0
 	if req.Consumed {
 		return AuthRequest{}, ErrAlreadyUsed
 	}
 	if !now.Before(req.ExpiresAt) {
+		delete(s.authReqs, state)
 		return AuthRequest{}, ErrExpired
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE oauth_auth_requests SET consumed = 1 WHERE state = ?`, state); err != nil {
-		return AuthRequest{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return AuthRequest{}, err
-	}
 	req.Consumed = true
+	s.authReqs[state] = req
 	return req, nil
 }
 
@@ -566,58 +604,102 @@ func (s *Store) RevokeToken(ctx context.Context, tokenHash string) error {
 	return tx.Commit()
 }
 
-// --- WebUI OIDC login states & sessions ---
+// --- WebUI OIDC login states (in-memory, zero microSD wear) & durable sessions ---
 
-func (s *Store) CreateUILoginState(ctx context.Context, st UILoginState) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO ui_login_states (state, nonce, return_to, expires_at, used)
-		VALUES (?, ?, ?, ?, 0)
-	`, st.State, st.Nonce, st.ReturnTo, st.ExpiresAt.Unix())
-	return err
+func (s *Store) CreateUILoginState(_ context.Context, st UILoginState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, v := range s.uiStates {
+		if v.Used || !now.Before(v.ExpiresAt) {
+			delete(s.uiStates, k)
+		}
+	}
+	if len(s.uiStates) >= maxEphemeralStates {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range s.uiStates {
+			if oldestKey == "" || v.ExpiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.uiStates, oldestKey)
+		}
+	}
+	st.Used = false
+	s.uiStates[st.State] = st
+	return nil
 }
 
 // ConsumeUILoginState atomically marks a UI login state as used and returns it.
-func (s *Store) ConsumeUILoginState(ctx context.Context, state string, now time.Time) (UILoginState, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return UILoginState{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var st UILoginState
-	var expUnix int64
-	var used int
-	err = tx.QueryRowContext(ctx, `
-		SELECT state, nonce, return_to, expires_at, used
-		FROM ui_login_states WHERE state = ?
-	`, state).Scan(&st.State, &st.Nonce, &st.ReturnTo, &expUnix, &used)
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *Store) ConsumeUILoginState(_ context.Context, state string, now time.Time) (UILoginState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.uiStates[state]
+	if !ok {
 		return UILoginState{}, ErrNotFound
 	}
-	if err != nil {
-		return UILoginState{}, err
-	}
-	st.ExpiresAt = time.Unix(expUnix, 0)
-	st.Used = used != 0
 	if st.Used {
 		return UILoginState{}, ErrAlreadyUsed
 	}
 	if !now.Before(st.ExpiresAt) {
+		delete(s.uiStates, state)
 		return UILoginState{}, ErrExpired
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE ui_login_states SET used = 1 WHERE state = ? AND used = 0`, state)
-	if err != nil {
-		return UILoginState{}, err
+	st.Used = true
+	s.uiStates[state] = st
+	return st, nil
+}
+
+// SweepExpired removes expired codes, tokens, and sessions only when expired rows exist
+// (performs zero SQLite writes while idle to protect SBC microSD longevity).
+func (s *Store) SweepExpired(ctx context.Context, now time.Time) (int64, error) {
+	ts := now.Unix()
+	var hasExpired int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM oauth_auth_codes WHERE expires_at <= ? OR used = 1)
+		    OR EXISTS(SELECT 1 FROM oauth_access_tokens WHERE expires_at <= ? OR revoked = 1)
+		    OR EXISTS(SELECT 1 FROM oauth_refresh_tokens WHERE expires_at <= ? OR revoked = 1)
+		    OR EXISTS(SELECT 1 FROM ui_sessions WHERE expires_at <= ? OR revoked = 1)
+		    OR EXISTS(SELECT 1 FROM oauth_auth_requests)
+		    OR EXISTS(SELECT 1 FROM ui_login_states)
+	`, ts, ts, ts, ts).Scan(&hasExpired)
+	if err != nil || hasExpired == 0 {
+		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	if n != 1 {
-		return UILoginState{}, ErrAlreadyUsed
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var total int64
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{`DELETE FROM oauth_auth_codes WHERE expires_at <= ? OR used = 1`, []any{ts}},
+		{`DELETE FROM oauth_access_tokens WHERE expires_at <= ? OR revoked = 1`, []any{ts}},
+		{`DELETE FROM oauth_refresh_tokens WHERE expires_at <= ? OR revoked = 1`, []any{ts}},
+		{`DELETE FROM ui_sessions WHERE expires_at <= ? OR revoked = 1`, []any{ts}},
+		{`DELETE FROM oauth_auth_requests`, nil},
+		{`DELETE FROM ui_login_states`, nil},
+	}
+	for _, st := range stmts {
+		res, err := tx.ExecContext(ctx, st.q, st.args...)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
 	}
 	if err := tx.Commit(); err != nil {
-		return UILoginState{}, err
+		return 0, err
 	}
-	st.Used = true
-	return st, nil
+	return total, nil
 }
 
 func (s *Store) CreateUISession(ctx context.Context, sess UISession) error {

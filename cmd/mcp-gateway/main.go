@@ -35,6 +35,24 @@ func main() {
 		log.Fatalf("store open error: %v", err)
 	}
 	defer func() { _ = st.Close() }()
+	// Clean up any legacy/expired rows at startup, then hourly (0 writes when idle).
+	if n, err := st.SweepExpired(ctx, time.Now()); err == nil && n > 0 {
+		log.Printf("swept %d expired sqlite rows at startup", n)
+	}
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if n, err := st.SweepExpired(ctx, time.Now()); err == nil && n > 0 {
+					log.Printf("swept %d expired sqlite rows", n)
+				}
+			}
+		}
+	}()
 
 	googleOIDC, err := oauth.NewGoogleOIDC(ctx, cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.IssuerURL)
 	if err != nil {
