@@ -4,17 +4,20 @@ ARM64 Linux SBC（RDK X5）上で `mcp-gateway` を 24/365 常駐させ、Tailsc
 
 ## 含まれるファイル
 
-- `mcp-gateway.service` — systemd サービス定義（ハードニング済み、`Restart=always`）
+- `mcp-gateway.service` — systemd サービス定義（ハードニング済み、`Restart=always`、`uvx` 用の `PATH`/`~/.cache` 設定済み）
 - `gateway.env.example` — 環境変数テンプレート（`/etc/mcp-gateway/gateway.env` へコピーして使用）
-- `deploy.ps1` — Windows 11 から `linux/arm64` クロスビルド → `scp` → `systemd` 更新を一括実行するスクリプト
+- `setup-tailscale.sh` — 既存 `:443` 競合ガード付きで `tailscale funnel --bg 8080` を永続有効化し、`GW_ISSUER_URL` / `GW_INTERNAL_ADDR` を出力するスクリプト
+- `deploy.ps1` — Windows 11 から `linux/arm64` クロスビルド → `scp` → `systemd` 更新（＋ `-EnableFunnel` で Funnel 設定）を一括実行するスクリプト
 
 ## 初回セットアップ手順
 
-### 1. バイナリと systemd ユニットを配置（Windows 側から）
+### 1. バイナリ・systemd ユニット配置と Tailscale Funnel 有効化（Windows 側から）
 
 ```powershell
-.\deploy\rdk-x5\deploy.ps1
+.\deploy\rdk-x5\deploy.ps1 -EnableFunnel
 ```
+
+`-EnableFunnel` を付けると、既存の `:443` 設定と競合しないことを確認したうえで `tailscale funnel --bg 8080`（再起動後も永続）を有効化し、`gateway.env` に設定すべき `GW_ISSUER_URL` と `GW_INTERNAL_ADDR` を表示します。**Internal Listener (`:9090`) は Funnel には公開されません。**
 
 ### 2. 環境変数ファイルを作成（`rdk-x5` 側で）
 
