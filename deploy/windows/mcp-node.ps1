@@ -77,6 +77,9 @@ switch ($Action) {
             args      = @($Args)
             ttl_sec   = $TTLSec
         }
+        if ($UIURL) {
+            $cfg["ui_url"] = $UIURL
+        }
         $cfg | ConvertTo-Json -Depth 4 | Set-Content -Path $path -Encoding UTF8
         Write-Host "Added stdio MCP server '$Name' -> $path (hot-reloads within ~2s)" -ForegroundColor Green
     }
