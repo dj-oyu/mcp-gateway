@@ -197,6 +197,16 @@ CREATE TABLE IF NOT EXISTS ui_sessions (
     revoked INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS shared_kv (
+    namespace TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (namespace, key)
+);
 `
 
 func Open(dbPath string) (*Store, error) {

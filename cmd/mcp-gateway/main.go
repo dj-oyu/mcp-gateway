@@ -11,6 +11,7 @@ import (
 
 	"github.com/dj-oyu/mcp-gateway/internal/config"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
+	"github.com/dj-oyu/mcp-gateway/internal/kvstore"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpserver"
 	"github.com/dj-oyu/mcp-gateway/internal/oauth"
@@ -128,6 +129,11 @@ func main() {
 	// Internal Listener (Tailnet-only :9090)
 	intMux := http.NewServeMux()
 	reg.RegisterInternalRoutes(intMux)
+	kvHandler := kvstore.NewHandler(kvstore.Config{
+		Store:         st,
+		InternalToken: cfg.InternalToken,
+	})
+	kvHandler.RegisterInternalRoutes(intMux)
 
 	pubHTTP := &http.Server{
 		Addr:              cfg.PublicAddr,
