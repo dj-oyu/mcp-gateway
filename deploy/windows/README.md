@@ -18,6 +18,8 @@ cargo build --release --manifest-path agent/Cargo.toml
   -InternalToken "<GW_INTERNAL_TOKEN>"
 ```
 
+再実行しても、`node-agent.env` に手で追加した項目（例：子サーバー用の環境変数）やコメントは残ります。`-ListenPort` と `-BrokerPort` は指定したときだけ変わります（`-BrokerPort 0` で削除）。廃止された `BROKER_EXE` / `BROKER_CONFIG` / `WEBUI_PORT` は取り除かれます。
+
 解除する場合：
 
 ```powershell
