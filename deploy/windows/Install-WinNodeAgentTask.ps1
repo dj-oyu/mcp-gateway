@@ -47,19 +47,45 @@ $DataDir = Join-Path $RepoRoot "data\win-node-agent"
 $ConfDir = Join-Path $DataDir "conf.d"
 New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
 
-# Store local secret env in gitignored data/win-node-agent/node-agent.env
+# Returns the existing env lines with the keys in $Set updated in place (or appended) and the keys
+# in $Remove dropped. Every other line (extra keys for child servers, comments) is kept as is.
+function Merge-EnvLines([string[]]$Lines, [System.Collections.IDictionary]$Set, [string[]]$Remove) {
+    $seen = @{}
+    foreach ($line in $Lines) {
+        $key = ""
+        if ($line -match '^\s*([^#=\s][^=]*?)\s*=') { $key = $Matches[1] }
+        if ($key -and $Remove -contains $key) { continue }
+        if ($key -and $Set.Contains($key)) {
+            if (-not $seen[$key]) { "$key=$($Set[$key])"; $seen[$key] = $true }
+            continue
+        }
+        $line
+    }
+    foreach ($key in $Set.Keys) { if (-not $seen[$key]) { "$key=$($Set[$key])" } }
+}
+
+# Store local secret env in gitignored data/win-node-agent/node-agent.env. A re-install keeps
+# settings this script does not manage; -ListenPort/-BrokerPort change only when passed.
 $EnvFile = Join-Path $DataDir "node-agent.env"
-$envLines = @(
-    "NODE_GATEWAY_URL=$GatewayURL"
-    "GW_INTERNAL_TOKEN=$InternalToken"
-    "NODE_LISTEN_PORT=$ListenPort"
-    "NODE_CONF_DIR=$ConfDir"
-)
-if ($BrokerPort -gt 0) { $envLines += "BROKER_PORT=$BrokerPort" }
+$existing = @()
+if (Test-Path -LiteralPath $EnvFile) { $existing = @([IO.File]::ReadAllLines($EnvFile)) }
+$managed = [ordered]@{
+    NODE_GATEWAY_URL  = $GatewayURL
+    GW_INTERNAL_TOKEN = $InternalToken
+    NODE_CONF_DIR     = $ConfDir
+}
+if ($PSBoundParameters.ContainsKey("ListenPort") -or -not ($existing -match '^\s*NODE_LISTEN_PORT\s*=\s*\S')) {
+    $managed["NODE_LISTEN_PORT"] = $ListenPort
+}
+$obsolete = @("BROKER_EXE", "BROKER_CONFIG", "WEBUI_PORT")
+if ($BrokerPort -gt 0) { $managed["BROKER_PORT"] = $BrokerPort }
+elseif ($PSBoundParameters.ContainsKey("BrokerPort")) { $obsolete += "BROKER_PORT" }
 if ($BrokerExe -or $BrokerConfig -or $WebUIPort) {
     Write-Warning "-BrokerExe/-BrokerConfig/-WebUIPort are ignored: mcp-node-agent no longer starts the broker. Register the broker's own logon task (esp-device-broker-mcp Install-BrokerServiceTask.ps1)."
 }
-$envLines | Set-Content -Path $EnvFile -Encoding UTF8
+# UTF-8 with BOM, so the Windows PowerShell 5.1 runner reads non-ASCII paths correctly.
+$envLines = @(Merge-EnvLines $existing $managed $obsolete)
+[IO.File]::WriteAllLines($EnvFile, [string[]]$envLines, (New-Object Text.UTF8Encoding($true)))
 
 # Runner script (tracked: deploy/windows/Run-NodeAgentService.ps1). It waits for the Tailscale
 # interface IPv4 without calling tailscale.exe, runs only mcp-node-agent (single instance),
