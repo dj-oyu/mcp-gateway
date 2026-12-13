@@ -1,19 +1,27 @@
 # Logon runner for mcp-node-agent (copied to data/win-node-agent/ by Install-WinNodeAgentTask.ps1).
-# Optional chain: esp-broker serve -> esp-broker webui -> mcp-node-agent (when BROKER_EXE is set).
+# - Runs ONLY mcp-node-agent. Local MCP servers behind it (for example esp-device-broker) are
+#   started by their own logon tasks; this runner never starts or stops them. When BROKER_PORT is
+#   set it only logs whether that loopback port is listening.
+# - Prints and logs who it is and which version runs: script SHA-256, agent exe SHA-256 and the
+#   mcp-gateway commit it was installed from (runner.version, written by the installer).
+# - Single instance: if another runner or an mcp-node-agent.exe is already running it does NOT
+#   kill anything by default. An interactive console asks [y/N] (No after 60s); a non-interactive
+#   run (Task Scheduler, -NonInteractive) logs and exits with code 3.
+#     -Force : stop the existing instance (process tree) and take over without asking.
 # - Never calls tailscale.exe: the Tailscale IPv4 is read from the Windows "Tailscale" interface,
 #   so this script does not open LocalAPI connections to tailscaled while the GUI is starting.
 # - Waits (does not exit) until the Tailscale address exists.
-# - Restarts mcp-node-agent 60s after it exits; re-checks broker/webui on each cycle.
+# - Restarts mcp-node-agent 60s after it exits.
 # - Logs to logs\run-YYYYMMDD.log next to this script (no secrets are written).
 #
 # node-agent.env keys:
 #   NODE_GATEWAY_URL, GW_INTERNAL_TOKEN, NODE_LISTEN_PORT, NODE_CONF_DIR   (required by the agent)
-#   NODE_AGENT_EXE   optional, default <repo>\agent\target\release\mcp-node-agent.exe
-#   BROKER_EXE       optional, path to esp-broker.exe; broker chain is skipped when empty
-#   BROKER_CONFIG    optional, default %LOCALAPPDATA%\DeviceBroker\device.local.toml
-#   BROKER_PORT      optional, default 8765
-#   WEBUI_PORT       optional, default 8771
+#   NODE_AGENT_EXE   optional, default mcp-node-agent.exe next to this script if present,
+#                    else <repo>\agent\target\release\mcp-node-agent.exe
+#   BROKER_PORT      optional, loopback port of a local broker to report in the log (not started)
 # ASCII only: Windows PowerShell 5.1 and PowerShell 7 compatible.
+
+param([switch]$Force)
 
 $ErrorActionPreference = "Stop"
 $DataDir = $PSScriptRoot
@@ -25,10 +33,11 @@ Get-ChildItem $LogDir -Filter "run-*.log" -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
-function Write-Log([string]$Message) {
+function Write-Log([string]$Message, [switch]$Console) {
     $masked = $Message -replace '(?i)((token|secret|password|authorization)[^\s=:]*\s*[=:]\s*)\S+', '$1***'
     $line = "{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}" -f (Get-Date), $PID, $masked
     try { Add-Content -Path $LogFile -Value $line -Encoding UTF8 } catch {}
+    if ($Console) { Write-Host $masked }
 }
 
 function Test-TcpPort([string]$HostName, [int]$Port, [int]$TimeoutMs) {
@@ -41,10 +50,6 @@ function Test-TcpPort([string]$HostName, [int]$Port, [int]$TimeoutMs) {
     } catch {
         return $false
     }
-}
-
-function Test-LoopbackPort([int]$Port) {
-    return (Test-TcpPort "127.0.0.1" $Port 300)
 }
 
 function Get-TailscaleIPv4 {
@@ -69,8 +74,6 @@ function Wait-TailscaleIPv4 {
     }
 }
 
-Write-Log "start (user=$env:USERNAME, ps=$($PSVersionTable.PSVersion))"
-
 foreach ($line in Get-Content $EnvFile) {
     $t = $line.Trim()
     if (-not $t -or $t.StartsWith("#")) { continue }
@@ -82,9 +85,103 @@ foreach ($line in Get-Content $EnvFile) {
 
 $AgentExe = $env:NODE_AGENT_EXE
 if (-not $AgentExe) {
-    $RepoRoot = Resolve-Path (Join-Path $DataDir "..\..")
-    $AgentExe = Join-Path $RepoRoot "agent\target\release\mcp-node-agent.exe"
+    $AgentExe = Join-Path $DataDir "mcp-node-agent.exe"
+    if (-not (Test-Path -LiteralPath $AgentExe)) {
+        $AgentExe = Join-Path (Join-Path $DataDir "..\..") "agent\target\release\mcp-node-agent.exe"
+    }
 }
+
+# --- Identity banner: who am I and which version is running ---
+# .NET directly (not Get-FileHash): works even when PSModulePath is inherited from PowerShell 7.
+function Get-ShortSha256([string]$Path) {
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return (-join ($sha.ComputeHash([IO.File]::ReadAllBytes($Path)) | ForEach-Object { $_.ToString("x2") })).Substring(0, 12) } finally { $sha.Dispose() }
+    } catch { return "missing" }
+}
+function Get-SourceRevision {
+    $stamp = Join-Path $DataDir "runner.version"
+    if (Test-Path -LiteralPath $stamp) { return ((Get-Content -LiteralPath $stamp -TotalCount 1) -as [string]).Trim() }
+    return "unknown(no runner.version)"
+}
+try { $Host.UI.RawUI.WindowTitle = "MCPNodeAgent" } catch {}
+Write-Log ("=== mcp-node-agent runner (Run-NodeAgentService.ps1) === script_sha256={0} source={1} agent_exe_sha256={2} user={3} ps={4}" -f `
+    (Get-ShortSha256 $PSCommandPath), (Get-SourceRevision), (Get-ShortSha256 $AgentExe), $env:USERNAME, $PSVersionTable.PSVersion) -Console
+Write-Host "  log: $LogFile"
+
+# --- Single-instance guard ---
+function Get-ProcTree($All, [int]$RootId) {
+    $out = @()
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($RootId)
+    while ($queue.Count -gt 0) {
+        $id = $queue.Dequeue()
+        foreach ($k in @($All | Where-Object { $_.ParentProcessId -eq $id -and $_.ProcessId -ne $id })) { $out += $k; $queue.Enqueue([int]$k.ProcessId) }
+    }
+    return $out
+}
+function Test-ConsoleInteractive {
+    if (@([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' }).Count -gt 0) { return $false }
+    if (-not [Environment]::UserInteractive) { return $false }
+    try { [void][Console]::KeyAvailable; return $true } catch { return $false }
+}
+function Confirm-Takeover([string]$Question, [int]$TimeoutSec = 60) {
+    if (-not (Test-ConsoleInteractive)) { return $false }
+    Write-Host "$Question [y/N] (No after ${TimeoutSec}s)"
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    try {
+        while ((Get-Date) -lt $deadline) {
+            if ([Console]::KeyAvailable) { $k = [Console]::ReadKey($true); Write-Host $k.KeyChar; return ($k.KeyChar -eq 'y' -or $k.KeyChar -eq 'Y') }
+            Start-Sleep -Milliseconds 200
+        }
+    } catch { return $false }
+    Write-Host "(timeout -> No)"
+    return $false
+}
+
+$GuardMutex = New-Object System.Threading.Mutex($false, "Local\MCPNodeAgent-runner")
+$GuardOwned = $false
+try { $GuardOwned = $GuardMutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $GuardOwned = $true }
+
+$allProcs = @(Get-CimInstance Win32_Process)
+$covered = @{}
+$existing = @()
+foreach ($l in @($allProcs | Where-Object { $_.ProcessId -ne $PID -and ('powershell.exe', 'pwsh.exe') -contains $_.Name -and $_.CommandLine -match '-File\s+"?[^"]*\\Run-NodeAgentService\.ps1' })) {
+    $existing += $l
+    foreach ($c in (Get-ProcTree $allProcs $l.ProcessId)) { $covered[[int]$c.ProcessId] = $true }
+}
+$existing += @($allProcs | Where-Object { $_.Name -eq 'mcp-node-agent.exe' -and -not $covered.ContainsKey([int]$_.ProcessId) })
+
+if ($existing.Count -gt 0 -or -not $GuardOwned) {
+    Write-Log "existing instance detected (lock_owned=$GuardOwned)" -Console
+    if ($existing.Count -eq 0) { Write-Log "  the instance lock is held by another process" -Console }
+    foreach ($e in $existing) {
+        Write-Log ("  {0} pid={1} parent={2} started={3} children={4}" -f $e.Name, $e.ProcessId, $e.ParentProcessId, $e.CreationDate, @(Get-ProcTree $allProcs $e.ProcessId).Count) -Console
+    }
+    if ($Force) {
+        $go = $true
+        Write-Log "-Force given: taking over"
+    } else {
+        $go = Confirm-Takeover "Stop the existing instance(s) and start this one?"
+    }
+    if (-not $go) {
+        Write-Log "not starting: existing instance kept (run with -Force to take over without asking)" -Console
+        exit 3
+    }
+    foreach ($e in $existing) {
+        & taskkill.exe /PID $e.ProcessId /T /F 2>&1 | Out-Null
+        Write-Log "stopped existing process tree pid=$($e.ProcessId) ($($e.Name))" -Console
+    }
+    if (-not $GuardOwned) {
+        try { $GuardOwned = $GuardMutex.WaitOne(15000) } catch [System.Threading.AbandonedMutexException] { $GuardOwned = $true }
+        if (-not $GuardOwned) {
+            Write-Log "not starting: the instance lock is still held after takeover" -Console
+            exit 4
+        }
+    }
+    Start-Sleep -Seconds 2
+}
+
 $port = if ($env:NODE_LISTEN_PORT) { $env:NODE_LISTEN_PORT } else { "9800" }
 
 $gwHost = $null
@@ -97,45 +194,10 @@ try {
     Write-Log "NODE_GATEWAY_URL is not a valid URL"
 }
 
-$brokerExe = $env:BROKER_EXE
-$brokerProfile = if ($env:BROKER_CONFIG) { $env:BROKER_CONFIG } else { Join-Path $env:LOCALAPPDATA "DeviceBroker\device.local.toml" }
-$brokerPort = if ($env:BROKER_PORT) { [int]$env:BROKER_PORT } else { 8765 }
-$webuiPort = if ($env:WEBUI_PORT) { [int]$env:WEBUI_PORT } else { 8771 }
-$brokerProc = $null
-$webuiProc = $null
-
-function Start-BrokerChain {
-    if (-not $brokerExe) { return }
-    if (-not ((Test-Path $brokerExe) -and (Test-Path $brokerProfile))) {
-        Write-Log "broker skipped: BROKER_EXE or BROKER_CONFIG missing"
-        return
-    }
-    if ($script:brokerProc -and $script:brokerProc.HasExited) {
-        Write-Log "broker pid $($script:brokerProc.Id) had exited (code $($script:brokerProc.ExitCode))"
-        $script:brokerProc = $null
-    }
-    if ($script:webuiProc -and $script:webuiProc.HasExited) {
-        Write-Log "webui pid $($script:webuiProc.Id) had exited (code $($script:webuiProc.ExitCode))"
-        $script:webuiProc = $null
-    }
-    if (-not (Test-LoopbackPort $brokerPort)) {
-        $env:BROKER_LOCAL_TOKEN = ([guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"))
-        $env:BROKER_REMOTE_TOKEN = ([guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"))
-        $script:brokerProc = Start-Process -FilePath $brokerExe `
-            -ArgumentList @("--auth-source", "environment", "serve", "--config", $brokerProfile, "--require-auth", "--enable-serial") `
-            -WindowStyle Hidden -PassThru
-        for ($i = 0; $i -lt 30; $i++) {
-            if (Test-LoopbackPort $brokerPort) { break }
-            Start-Sleep -Milliseconds 500
-        }
-        Write-Log ("broker started pid {0}, port {1} listening={2}" -f $script:brokerProc.Id, $brokerPort, (Test-LoopbackPort $brokerPort))
-    }
-    if ((Test-LoopbackPort $brokerPort) -and (-not (Test-LoopbackPort $webuiPort))) {
-        $script:webuiProc = Start-Process -FilePath $brokerExe `
-            -ArgumentList @("webui", "--config", $brokerProfile) `
-            -WindowStyle Hidden -PassThru
-        Write-Log "webui started pid $($script:webuiProc.Id)"
-    }
+$brokerPort = 0
+if ($env:BROKER_PORT) { $brokerPort = [int]$env:BROKER_PORT }
+if ($env:BROKER_EXE) {
+    Write-Log "BROKER_EXE is ignored: this runner no longer starts the broker. Register the broker's own logon task (esp-device-broker-mcp Install-BrokerServiceTask.ps1)."
 }
 
 try {
@@ -144,12 +206,9 @@ try {
         $env:NODE_LISTEN_ADDR = "${winIP}:${port}"
         $env:NODE_ADVERTISE_BASE_URL = "http://${winIP}:${port}"
 
-        try {
-            Start-BrokerChain
-        } catch {
-            Write-Log "broker chain error: $($_.Exception.Message)"
+        if ($brokerPort -gt 0) {
+            Write-Log ("broker 127.0.0.1:{0} listening={1} (not managed by this runner)" -f $brokerPort, (Test-TcpPort "127.0.0.1" $brokerPort 300))
         }
-
         if ($gwHost) {
             Write-Log ("gateway {0}:{1} reachable={2}" -f $gwHost, $gwPort, (Test-TcpPort $gwHost $gwPort 3000))
         }
@@ -172,10 +231,5 @@ try {
     Write-Log "fatal: $($_.Exception.Message)"
     throw
 } finally {
-    foreach ($p in @($webuiProc, $brokerProc)) {
-        if ($p -and (-not $p.HasExited)) {
-            try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
-        }
-    }
     Write-Log "exit"
 }

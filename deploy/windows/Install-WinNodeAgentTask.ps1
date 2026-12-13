@@ -4,7 +4,7 @@
     under the current user session (required so wslc / Sync-Strata / git work seamlessly).
 .EXAMPLES
     .\deploy\windows\Install-WinNodeAgentTask.ps1 -GatewayURL http://<gateway-tailnet-ip>:9780 -InternalToken <token>
-    .\deploy\windows\Install-WinNodeAgentTask.ps1 -GatewayURL http://<gateway-tailnet-ip>:9780 -InternalToken <token> -BrokerExe <path>\esp-broker.exe -BrokerPort 8766
+    .\deploy\windows\Install-WinNodeAgentTask.ps1 -GatewayURL http://<gateway-tailnet-ip>:9780 -InternalToken <token> -BrokerPort 8765
     .\deploy\windows\Install-WinNodeAgentTask.ps1 -Uninstall
 #>
 param(
@@ -12,10 +12,13 @@ param(
     [string]$GatewayURL = "",
     [string]$InternalToken = $env:GW_INTERNAL_TOKEN,
     [int]$ListenPort = 9800,
+    # Optional: loopback port of a local broker that the runner only reports in its log (0 = off).
+    # The broker is started by its own logon task, never by this agent.
+    [int]$BrokerPort = 0,
+    # Deprecated, ignored (kept so older command lines still run).
     [string]$BrokerExe = "",
     [string]$BrokerConfig = "",
-    [int]$BrokerPort = 8765,
-    [int]$WebUIPort = 8771,
+    [int]$WebUIPort = 0,
     [switch]$Uninstall
 )
 
@@ -52,21 +55,35 @@ $envLines = @(
     "NODE_LISTEN_PORT=$ListenPort"
     "NODE_CONF_DIR=$ConfDir"
 )
-if ($BrokerExe) {
-    $envLines += "BROKER_EXE=$BrokerExe"
-    if ($BrokerConfig) { $envLines += "BROKER_CONFIG=$BrokerConfig" }
-    $envLines += "BROKER_PORT=$BrokerPort"
-    $envLines += "WEBUI_PORT=$WebUIPort"
+if ($BrokerPort -gt 0) { $envLines += "BROKER_PORT=$BrokerPort" }
+if ($BrokerExe -or $BrokerConfig -or $WebUIPort) {
+    Write-Warning "-BrokerExe/-BrokerConfig/-WebUIPort are ignored: mcp-node-agent no longer starts the broker. Register the broker's own logon task (esp-device-broker-mcp Install-BrokerServiceTask.ps1)."
 }
 $envLines | Set-Content -Path $EnvFile -Encoding UTF8
 
 # Runner script (tracked: deploy/windows/Run-NodeAgentService.ps1). It waits for the Tailscale
-# interface IPv4 without calling tailscale.exe, optionally chain-starts esp-broker, restarts the
-# agent when it exits, and logs to data/win-node-agent/logs/.
+# interface IPv4 without calling tailscale.exe, runs only mcp-node-agent (single instance),
+# restarts it when it exits, and logs to data/win-node-agent/logs/.
 $RunnerPath = Join-Path $DataDir "Run-NodeAgentService.ps1"
 Copy-Item -Path (Join-Path $PSScriptRoot "Run-NodeAgentService.ps1") -Destination $RunnerPath -Force
 
-$action = New-ScheduledTaskAction -Execute "pwsh.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$RunnerPath`""
+# runner.version: the source commit the runner reports in its start banner.
+$rev = "unknown"
+try {
+    $r = (& git -C $RepoRoot rev-parse --short=12 HEAD 2>$null)
+    if ($r) {
+        $rev = $r
+        if (& git -C $RepoRoot status --porcelain --untracked-files=no 2>$null) { $rev = "$rev-dirty" }
+    }
+} catch {}
+"mcp-gateway@$rev installed $(Get-Date -Format s)" | Set-Content -Path (Join-Path $DataDir "runner.version") -Encoding ASCII
+
+# No window: with Windows Terminal as the default terminal, -WindowStyle Hidden alone still leaves
+# an empty window, so the runner is hosted by a headless conhost. -NonInteractive makes a second
+# start exit (code 3) instead of prompting; the task never passes -Force.
+$powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+$conhost = Join-Path $env:SystemRoot "System32\conhost.exe"
+$action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$powershell`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$RunnerPath`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
