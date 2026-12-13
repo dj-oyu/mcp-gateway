@@ -24,6 +24,12 @@ cargo build --release --manifest-path agent/Cargo.toml
 .\deploy\windows\Install-WinNodeAgentTask.ps1 -Uninstall
 ```
 
+ランナー（`Run-NodeAgentService.ps1`）の動作：
+
+- **ウィンドウを出さない**：タスクは `conhost.exe --headless powershell.exe -NonInteractive -File ...` で起動します（既定のターミナルが Windows Terminal だと、`-WindowStyle Hidden` だけでは空のウィンドウが残るため）。
+- **起動時に名乗る**：スクリプト名、スクリプトと `mcp-node-agent.exe` の SHA-256、インストール元の mcp-gateway コミット（インストーラーが書く `runner.version`）をログ（`logs\run-YYYYMMDD.log`）とコンソールに出します。
+- **多重起動しない**：ランナーや `mcp-node-agent.exe` がすでに動いていれば、既定では何も止めません。対話コンソールでは `[y/N]` で確認し（60 秒で No）、タスク（`-NonInteractive`）ではログに書いて終了コード 3 で終わります。手動で引き継ぐときは `-Force` を付けます。
+- **broker は起動しない**：ランナーが動かすのは `mcp-node-agent` だけです。esp-device-broker などのローカル MCP サーバーは、それぞれのログオンタスクで起動します（esp-device-broker-mcp の `Install-BrokerServiceTask.ps1`）。node agent を止めても broker には影響しません。`-BrokerPort` を指定すると、その待ち受け状態をログに記録するだけです（`-BrokerExe` などは無視されます）。
 ## 3. MCP サーバーの追加・無効化・削除（無停止ホットリロード）
 
 ```powershell
