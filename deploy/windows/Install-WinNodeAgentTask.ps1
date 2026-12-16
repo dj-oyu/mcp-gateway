@@ -24,10 +24,64 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Inbound firewall rule for the agent's listen port, limited to the Tailscale interface.
+# Windows' first-run prompt otherwise makes per-program rules, and a Block rule it leaves
+# for the Private profile (Tailscale is Private) silently stops the gateway from reaching
+# the agent: block wins over allow. All rules this script makes carry this group.
+$FirewallGroup = "mcp-node-agent"
+$TailscaleAlias = "Tailscale"
+
+function Test-Admin {
+    ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-ManagedFirewallRules {
+    Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue
+}
+
+function Set-AgentFirewallRule([int]$Port) {
+    $name = "MCP node agent $Port (Tailscale)"
+    $command = "New-NetFirewallRule -DisplayName '$name' -Group '$FirewallGroup' -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Private -InterfaceAlias $TailscaleAlias -Action Allow"
+    if (-not (Test-Admin)) {
+        Write-Warning "Not elevated, so the firewall rule was not made. The gateway cannot reach this agent without it. In an elevated PowerShell run:`n  $command"
+        return
+    }
+    if (-not (Get-NetAdapter -Name $TailscaleAlias -ErrorAction SilentlyContinue)) {
+        Write-Warning "No network adapter named '$TailscaleAlias'; the firewall rule was not made. Install Tailscale, then run this script again."
+        return
+    }
+    # Replace this script's rules (and a hand-made rule of the same name) so a re-install leaves exactly one.
+    Get-ManagedFirewallRules | Remove-NetFirewallRule
+    Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    New-NetFirewallRule -DisplayName $name -Group $FirewallGroup -Direction Inbound -Protocol TCP -LocalPort $Port `
+        -Profile Private -InterfaceAlias $TailscaleAlias -Action Allow | Out-Null
+    Write-Host "Firewall: allowed inbound TCP $Port on the $TailscaleAlias interface only." -ForegroundColor Green
+}
+
+# Per-program rules for the agent, as Windows' first-run prompt makes them. Reported, never changed:
+# a Block rule overrides the rule above, and an Allow rule opens every port the program listens on.
+function Write-ProgramRuleWarning([string]$Exe) {
+    $rules = @(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
+        Where-Object { $_.Program -and ($_.Program -ieq $Exe -or (Split-Path $_.Program -Leaf) -ieq "mcp-node-agent.exe") } |
+        Get-NetFirewallRule | Where-Object { $_.Direction -eq "Inbound" -and $_.Group -ne $FirewallGroup })
+    if (-not $rules) { return }
+    $list = ($rules | ForEach-Object { "  $($_.Action) $($_.Profile) '$($_.DisplayName)' (Name $($_.Name))" }) -join "`n"
+    Write-Warning ("Per-program firewall rules for mcp-node-agent.exe exist. A Block rule stops the gateway from reaching this agent; " +
+        "an Allow rule opens every port it listens on, also on Public networks. Delete them unless you need them (Remove-NetFirewallRule -Name <Name>):`n$list")
+}
+
 if ($Uninstall) {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Write-Host "Removed Scheduled Task '$TaskName'." -ForegroundColor Yellow
+    if (Get-ManagedFirewallRules) {
+        if (Test-Admin) {
+            Get-ManagedFirewallRules | Remove-NetFirewallRule
+            Write-Host "Removed the firewall rules of group '$FirewallGroup'." -ForegroundColor Yellow
+        } else {
+            Write-Warning "Not elevated, so the firewall rules were left. In an elevated PowerShell run:`n  Remove-NetFirewallRule -Group '$FirewallGroup'"
+        }
+    }
     return
 }
 
@@ -86,6 +140,12 @@ if ($BrokerExe -or $BrokerConfig -or $WebUIPort) {
 # UTF-8 with BOM, so the Windows PowerShell 5.1 runner reads non-ASCII paths correctly.
 $envLines = @(Merge-EnvLines $existing $managed $obsolete)
 [IO.File]::WriteAllLines($EnvFile, [string[]]$envLines, (New-Object Text.UTF8Encoding($true)))
+
+# The port the agent will listen on: the one kept in node-agent.env when -ListenPort was not passed.
+$agentPort = $ListenPort
+foreach ($line in $envLines) { if ($line -match '^\s*NODE_LISTEN_PORT\s*=\s*(\d+)\s*$') { $agentPort = [int]$Matches[1] } }
+Set-AgentFirewallRule $agentPort
+Write-ProgramRuleWarning ([string]$AgentExe)
 
 # Runner script (tracked: deploy/windows/Run-NodeAgentService.ps1). It waits for the Tailscale
 # interface IPv4 without calling tailscale.exe, runs only mcp-node-agent (single instance),
