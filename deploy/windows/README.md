@@ -18,6 +18,10 @@ cargo build --release --manifest-path agent/Cargo.toml
   -InternalToken "<GW_INTERNAL_TOKEN>"
 ```
 
+**管理者の PowerShell で実行してください。** ゲートウェイが node agent に届くよう、`NODE_LISTEN_PORT`（既定 9800）への TCP の受信を **Tailscale のインターフェースだけ**で許可するファイアウォール規則（グループ `mcp-node-agent`）を作ります。管理者でないときは規則を作らず、実行すべきコマンドを表示します。
+
+初回起動で Windows が `mcp-node-agent.exe` のアプリ単位の規則を作っていたら、警告を出します（スクリプトは消しません）。Private で「ブロック」の規則があると、Tailscale は Private なので上の許可より優先され、ゲートウェイから届かなくなります（サーバーが Pending のまま、`initialize: ... context deadline exceeded`）。Public で「許可」の規則は、待ち受けているすべてのポートを Public のネットワークに開けます。どちらも不要なら `Remove-NetFirewallRule -Name <Name>` で削除してください（無効にするだけだと、経緯が分からないまま後で有効に戻されることがあります）。
+
 再実行しても、`node-agent.env` に手で追加した項目（例：子サーバー用の環境変数）やコメントは残ります。`-ListenPort` と `-BrokerPort` は指定したときだけ変わります（`-BrokerPort 0` で削除）。廃止された `BROKER_EXE` / `BROKER_CONFIG` / `WEBUI_PORT` は取り除かれます。
 
 解除する場合：
