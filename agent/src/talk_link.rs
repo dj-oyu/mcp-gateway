@@ -1,21 +1,25 @@
 //! The connection to mcp-talk (docs/spec/07-conversation.md §4.2). This machine calls out and opens
 //! no port. It is off until `mcp-node-agent talk enable`, and `talk disable` works without the server.
 
-use crate::attention::write_private;
-use crate::codex::Codex;
+use crate::attention::{tell, write_private};
+use crate::codex::{Codex, Seen};
 use crate::hook::{door_file, home_dir};
 use crate::http1::{HttpResponse, parse_http_url, send_http_request};
-use crate::talk::{Image, Problem};
+use crate::talk::{Answer, Image, Problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longer than the server holds a call that has nothing to do.
 const POLL: Duration = Duration::from_secs(40);
 const CALL: Duration = Duration::from_secs(20);
+/// A message that could not be carried out by then is out of date.
+const HOLD: Duration = Duration::from_secs(10);
+const LEDGER: usize = 1000;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Link {
@@ -36,6 +40,9 @@ struct Ask {
     turn: String,
     item: String,
     n: usize,
+    text: String,
+    busy: bool,
+    answers: Vec<Answer>,
 }
 
 #[derive(Debug)]
@@ -46,6 +53,37 @@ enum Reply {
 
 fn link_file() -> PathBuf {
     door_file().with_file_name("talk.json")
+}
+
+/// The messages that were carried out, or may have been. Written before anything is done, so that a
+/// crash, or a server in the wrong hands, cannot make one happen twice.
+fn mark(file: &Path, id: &str) -> Result<(), Problem> {
+    let refuse = |e: std::io::Error| Problem::Refused(format!("{} に記録できないため、送りませんでした（{e}）", file.display()));
+    let old = match std::fs::read_to_string(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(refuse(e)),
+        r => r.unwrap_or_default(),
+    };
+    if old.lines().any(|l| l == id) {
+        return Err(Problem::Refused("同じ送信をもう受け取っています".to_string()));
+    }
+    let lines: Vec<&str> = old.lines().collect();
+    if lines.len() >= LEDGER {
+        let kept = lines[lines.len() - LEDGER / 2..].join("\n") + "\n";
+        write_private(file, kept.as_bytes()).map_err(refuse)?;
+    }
+    if !file.exists() {
+        write_private(file, b"").map_err(refuse)?;
+    }
+    let mut f = std::fs::OpenOptions::new().append(true).open(file).map_err(refuse)?;
+    f.write_all(format!("{id}\n").as_bytes()).and_then(|()| f.sync_all()).map_err(refuse)
+}
+
+/// Asked right before a message is carried out.
+fn last_word(enabled: bool, waited: Duration, ledger: &Path, id: &str) -> Result<(), Problem> {
+    if !enabled || waited > HOLD {
+        return Err(Problem::Refused("時間がかかりすぎたか、この機器で止められたため、送りませんでした".to_string()));
+    }
+    mark(ledger, id)
 }
 
 fn read_link(file: &Path) -> Option<Link> {
@@ -132,7 +170,8 @@ impl Apps {
     }
 
     /// Everything that can be asked from outside is in this list.
-    fn answer(&mut self, ask: &Ask) -> Result<Reply, Problem> {
+    fn answer(&mut self, ask: &Ask, enabled: &dyn Fn() -> bool) -> Result<Reply, Problem> {
+        let received = Instant::now();
         fn given(s: &str) -> Option<&str> {
             Some(s).filter(|s| !s.is_empty())
         }
@@ -142,6 +181,25 @@ impl Apps {
             ("codex", "conversations") => json(serde_json::to_value(self.codex(|c| c.conversations(cursor, &home_dir()))?)),
             ("codex", "history") => json(serde_json::to_value(self.codex(|c| c.history(id, cursor, since, &home_dir()))?)),
             ("codex", "image") => self.codex(|c| c.image(id, &ask.turn, &ask.item, ask.n)).map(Reply::Image),
+            ("codex", "rules") => json(serde_json::to_value(self.codex(|c| c.rules(id))?)),
+            ("codex", "question") => json(serde_json::to_value(self.codex(|c| c.question(id))?)),
+            ("codex", "send" | "stop" | "answer") => {
+                let seen = Seen { conversation: id, turn: &ask.turn, busy: ask.busy };
+                let go = || last_word(enabled(), received.elapsed(), &link_file().with_file_name("talk-sent.txt"), &ask.id);
+                // Connecting again is fine up to `go`. After it, no error is "offline".
+                let sent = self.codex(|c| match ask.op.as_str() {
+                    "stop" => c.stop(&seen, &go),
+                    "answer" => c.answer(&seen, &ask.item, &ask.answers, &ask.id, &go),
+                    _ => c.reply(&seen, &ask.text, &ask.id, &go),
+                })?;
+                // Told by this machine, so that a server in the wrong hands cannot hide it.
+                tell(id, "Web からの返信", match ask.op.as_str() {
+                    "stop" => "離れた端末から、Codex の作業を止めました",
+                    "answer" => "離れた端末から、Codex の質問に答えました",
+                    _ => "離れた端末から、Codex の会話に文章を送りました",
+                });
+                json(serde_json::to_value(sent))
+            }
             _ => Err(Problem::Refused("この機器の node agent では対応していません".to_string())),
         }
     }
@@ -165,7 +223,7 @@ enum Turn {
 }
 
 /// One call to the server, and at most one answer. `enabled` is asked again before anything is done.
-fn turn(link: &Link, enabled: impl Fn() -> bool, answer: impl FnOnce(&Ask) -> Result<Reply, Problem>) -> Turn {
+fn turn(link: &Link, enabled: impl Fn() -> bool, answer: impl FnOnce(&Ask, &dyn Fn() -> bool) -> Result<Reply, Problem>) -> Turn {
     let r = match post(link, "/node/poll", b"", POLL) {
         Ok(r) => r,
         Err(e) => return Turn::Failed(e.to_string()),
@@ -185,7 +243,7 @@ fn turn(link: &Link, enabled: impl Fn() -> bool, answer: impl FnOnce(&Ask) -> Re
     if !enabled() {
         return Turn::Quiet;
     }
-    let (kind, body) = match answer(&ask) {
+    let (kind, body) = match answer(&ask, &enabled) {
         Ok(Reply::Image(i)) => (i.kind, i.body),
         Ok(Reply::Json(v)) => ("application/json", json!({"ok": v}).to_string().into_bytes()),
         Err(p) => ("application/json", envelope(p).to_string().into_bytes()),
@@ -215,7 +273,7 @@ pub fn start() {
                 thread::sleep(Duration::from_secs(3));
                 continue;
             };
-            match turn(l, || read_link(&file).as_ref() == Some(l), |ask| apps.answer(ask)) {
+            match turn(l, || read_link(&file).as_ref() == Some(l), |ask, on| apps.answer(ask, on)) {
                 Turn::Answered => failures = 0,
                 Turn::Quiet => {
                     failures = 0;

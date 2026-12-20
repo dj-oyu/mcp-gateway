@@ -225,6 +225,21 @@ func (s *Service) Handler() http.Handler {
 		q.N = int(n)
 		return s.ask(r, q)
 	}))
+	for _, op := range []string{"rules", "question"} {
+		mux.HandleFunc("GET /api/nodes/{node}/{client}/{conversation}/"+op, s.signedIn(func(_ http.ResponseWriter, r *http.Request, _ *session) (any, error) {
+			q := request{Op: op, Conv: r.PathValue("conversation")}
+			if !convRe.MatchString(q.Conv) {
+				return nil, errUnknown
+			}
+			return s.ask(r, q)
+		}))
+	}
+	mux.HandleFunc("POST /api/nodes/{node}/{client}/{conversation}/send", s.confirmed(s.sendTo("send")))
+	mux.HandleFunc("POST /api/nodes/{node}/{client}/{conversation}/stop", s.confirmed(s.sendTo("stop")))
+	mux.HandleFunc("POST /api/nodes/{node}/{client}/{conversation}/answer", s.confirmed(s.sendTo("answer")))
+	mux.HandleFunc("GET /api/sends/{id}", s.signedIn(func(_ http.ResponseWriter, r *http.Request, _ *session) (any, error) {
+		return s.store.send(r.PathValue("id"))
+	}))
 	return s.guard(mux)
 }
 
@@ -232,12 +247,13 @@ func (s *Service) me(_ http.ResponseWriter, _ *http.Request, v *session) (any, e
 	keys, err1 := s.store.passkeys()
 	nodes, err2 := s.store.nodes()
 	events, err3 := s.store.events()
+	sends, err4 := s.store.sends()
 	for i := range nodes {
 		nodes[i].Online = s.broker.online(nodes[i].Name)
 	}
 	return map[string]any{
-		"key": v.Key, "ends_at": v.EndsAt.UnixMilli(), "passkeys": keys, "nodes": nodes, "events": events,
-	}, errors.Join(err1, err2, err3)
+		"key": v.Key, "ends_at": v.EndsAt.UnixMilli(), "passkeys": keys, "nodes": nodes, "events": events, "sends": sends,
+	}, errors.Join(err1, err2, err3, err4)
 }
 
 func (s *Service) makeCode(w http.ResponseWriter, r *http.Request, v *session) (any, error) {
@@ -327,7 +343,7 @@ func (s *Service) NodeHandler() http.Handler {
 		// It may have been removed, or replaced, while it waited.
 		if now, err := s.store.nodeOf(bearer(r)); err != nil || now != name {
 			if q != nil {
-				s.broker.answered(name, q.ID, gone)
+				_, _ = s.answered(name, q.ID, gone)
 			}
 			reply(w, nil, errNotKnown)
 			return
@@ -341,10 +357,14 @@ func (s *Service) NodeHandler() http.Handler {
 	mux.HandleFunc("POST /node/answer/{id}", known(func(w http.ResponseWriter, r *http.Request, name string) {
 		a, err := readAnswer(w, r)
 		if err != nil || a.image == nil && (a.OK == nil) == (a.Problem == nil) {
+			// Not `answered`: this says nothing about whether a message was sent.
 			a = answer{Problem: &problem{Kind: "refused", Why: "機器の返事が大きすぎるか、形式が正しくありません"}}
+			s.broker.answered(name, r.PathValue("id"), a)
+			reply(w, ok, nil)
+			return
 		}
-		err = nil
-		if !s.broker.answered(name, r.PathValue("id"), a) {
+		wanted, err := s.answered(name, r.PathValue("id"), a)
+		if err == nil && !wanted {
 			err = errUnknown // too late, or never asked
 		}
 		reply(w, ok, err)

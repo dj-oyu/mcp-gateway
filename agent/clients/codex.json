@@ -6,6 +6,8 @@
   "rules": [
     {"event": ["UserPromptSubmit"], "main_only": true, "kind": "running"},
     {"event": ["PermissionRequest"], "kind": "blocked", "wait": "{/tool_name}", "needs": "decide", "text": "{/tool_name} の実行許可を求めています"},
+    {"event": ["PreToolUse"], "when": {"/tool_name": ["request_user_input"]}, "kind": "blocked", "wait": "{/tool_name}", "needs": "decide", "text": "質問に答えてください"},
+    {"event": ["PreToolUse"], "when": {"/tool_name": ["request_user_input_async", "message_userrequest_user_input_async"]}, "main_only": true, "kind": "blocked", "lasting": true, "wait": "{/tool_name}", "needs": "decide", "text": "質問に答えてください"},
     {"event": ["PostToolUse"], "kind": "running", "resume": true, "wait": "{/tool_name}"},
     {"event": ["PreModelRequest", "SubagentStop"], "kind": "running", "resume": true, "wait": "*"},
     {"event": ["Stop"], "kind": "done", "needs": "review", "text": "応答が終わりました"},

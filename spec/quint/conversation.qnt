@@ -273,7 +273,13 @@ module conversation {
 
   action joinNode(n: NodeId): bool =
     s' = { ...s, nodeKeys: s.nodeKeys.union(Set(n)), nodes: s.nodes.put(n, { ...s.nodes.get(n), enabled: true }) }
-  action revokeNode(n: NodeId): bool = s' = { ...s, nodeKeys: s.nodeKeys.exclude(Set(n)) }
+  // Removing a machine takes back what still waits for it.
+  action revokeNode(n: NodeId): bool = s' = { ...s, nodeKeys: s.nodeKeys.exclude(Set(n)),
+    msgs: s.msgs.keys().mapBy(i => {
+      val m = s.msgs.get(i)
+      if (NODE_OF.get(m.conv) == n and m.state == "queued") { ...m, state: "cancelled" } else m
+    }),
+  }
 
   // ---------------------------------------------------------------------------
   // Machine

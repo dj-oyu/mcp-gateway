@@ -28,8 +28,8 @@ const APPS: &[App] = &[
         client: "codex",
         title: "Codex",
         events: &[
-            "UserPromptSubmit", "PermissionRequest", "PostToolUse", "PreModelRequest", "SubagentStop", "Stop",
-            "Interrupt", "SessionEnd",
+            "UserPromptSubmit", "PermissionRequest", "PreToolUse", "PostToolUse", "PreModelRequest", "SubagentStop",
+            "Stop", "Interrupt", "SessionEnd",
         ],
     },
     App { client: "antigravity", title: "Antigravity", events: &["PreInvocation", "Stop"] },
@@ -146,6 +146,11 @@ fn our_hook(app: &App, event: &str, exe: &str) -> Json {
     Json::object([kind, ("command", Json::text(command_line(exe, app.client))), timeout])
 }
 
+/// Codex has no event for a question, only one before every tool. Ours runs for those that ask.
+fn matcher(event: &str) -> Option<(&'static str, Json)> {
+    (event == "PreToolUse").then(|| ("matcher", Json::text("^(message_user)?request_user_input(_async)?$")))
+}
+
 fn is_ours(hook: &Json) -> bool {
     let command = hook.get("command").map_or("", Json::str);
     let by_args = matches!(hook.get("args"), Some(Json::List(a)) if a.first().is_some_and(|f| f.str() == "hook"));
@@ -153,16 +158,23 @@ fn is_ours(hook: &Json) -> bool {
 }
 
 /// Replaces our hook in the groups of one event, or adds or (without `want`) removes it.
-fn edit_groups(groups: &mut Vec<Json>, mut want: Option<Json>) {
+fn edit_groups(groups: &mut Vec<Json>, event: &str, mut want: Option<Json>) {
     groups.retain_mut(|group| {
+        let ours_only = matches!(group.get("hooks"), Some(Json::List(h)) if !h.is_empty() && h.iter().all(is_ours));
+        let right = matcher(event).is_none_or(|(k, v)| group.get(k) == Some(&v));
         let Json::Object(fields) = group else { return true };
+        if let Some((key, value)) = matcher(event).filter(|_| ours_only && !right && want.is_some()) {
+            fields.retain(|(k, _)| k != key);
+            fields.insert(0, (key.to_string(), value));
+        }
         let Some((_, Json::List(hooks))) = fields.iter_mut().find(|(k, _)| k == "hooks") else { return true };
         let had = hooks.len();
         hooks.retain_mut(|h| {
             if !is_ours(h) {
                 return true;
             }
-            match want.take() {
+            // A group shared with hooks of the user keeps its matcher, so ours goes elsewhere.
+            match want.take_if(|_| ours_only || right) {
                 Some(new) => {
                     *h = new;
                     true
@@ -173,7 +185,8 @@ fn edit_groups(groups: &mut Vec<Json>, mut want: Option<Json>) {
         !hooks.is_empty() || had == 0
     });
     if let Some(hook) = want {
-        groups.push(Json::object([("hooks", Json::List(vec![hook]))]));
+        let fields = matcher(event).into_iter().chain([("hooks", Json::List(vec![hook]))]);
+        groups.push(Json::Object(fields.map(|(k, v)| (k.to_string(), v)).collect()));
     }
 }
 
@@ -218,7 +231,7 @@ fn edit(raw: &str, app: &App, exe: Option<&str>) -> Result<Option<String>, Strin
                     return Err(format!("hooks.{name} がリストではありません"));
                 };
                 let had = groups.len();
-                edit_groups(groups, exe.filter(|_| app.events.contains(&name.as_str())).map(|exe| our_hook(app, name, exe)));
+                edit_groups(groups, name, exe.filter(|_| app.events.contains(&name.as_str())).map(|exe| our_hook(app, name, exe)));
                 if groups.is_empty() && had > 0 {
                     emptied.push(name.clone());
                 }

@@ -1,10 +1,12 @@
-//! Reads the conversations of Codex through its app-server (docs/spec/07-conversation.md §3).
+//! Reads and continues the conversations of Codex through its app-server
+//! (docs/spec/07-conversation.md §3).
 //!
 //! The same connection could run commands and write files. Only the methods in `Method` are ever
-//! sent, and requests from the server (permissions) are left for the human at the terminal.
+//! sent. Of the requests from the server, only questions are ever answered, with what a human chose.
+//! Permissions are left for the human at the terminal.
 
 use crate::hook::{folder_name, home_dir};
-use crate::talk::{Conversation, Entry, Image, Page, Problem, shorten};
+use crate::talk::{Answer, Choice, Conversation, Entry, Image, Page, Part, Problem, Question, Rules, Sent, shorten};
 use crate::ws::{handshake, read_message, write_frame};
 use serde_json::{Value, json};
 use std::io::{BufReader, Read, Write};
@@ -21,6 +23,21 @@ const ENTRIES: usize = 50;
 const MAX_TEXT: usize = 64 << 10;
 const MAX_DETAIL: usize = 8 << 10;
 const MAX_IMAGE: usize = 10 << 20;
+const MAX_MESSAGE: usize = 32 << 10;
+/// Marks what was sent from here in the record of Codex.
+const OURS: &str = "web-";
+/// The only request of the server that is looked at, and the news that it is settled.
+const ASKS: &str = "item/tool/requestUserInput";
+const SETTLED: &str = "serverRequest/resolved";
+/// Who joins while a question is open is asked too, at once.
+const ASKED: Duration = Duration::from_secs(3);
+/// What the terminal of Codex sends for an answer of one's own.
+const OTHER: &str = "None of the above";
+/// Questions that the work does not wait for are entries of the history. Their answers are
+/// messages in this envelope, by which the terminal and the desktop app know them.
+const REPLY: (&str, &str) = ("<send_user_message_question_reply>", "</send_user_message_question_reply>");
+const LATER: &str = "request_user_input_async";
+const PAGES: usize = 10;
 
 #[derive(Clone, Copy)]
 enum Method {
@@ -29,6 +46,12 @@ enum Method {
     ItemsList,
     ThreadRead,
     ItemsRead,
+    TurnsList,
+    ThreadResume,
+    ThreadUnsubscribe,
+    TurnStart,
+    TurnSteer,
+    TurnInterrupt,
 }
 
 impl Method {
@@ -39,8 +62,22 @@ impl Method {
             Method::ItemsList => "thread/items/list",
             Method::ThreadRead => "thread/read",
             Method::ItemsRead => "thread/items/read",
+            Method::TurnsList => "thread/turns/list",
+            Method::ThreadResume => "thread/resume",
+            Method::ThreadUnsubscribe => "thread/unsubscribe",
+            Method::TurnStart => "turn/start",
+            Method::TurnSteer => "turn/steer",
+            Method::TurnInterrupt => "turn/interrupt",
         }
     }
+}
+
+/// What the sender looked at. A reply belongs to that moment and to no other.
+pub struct Seen<'a> {
+    pub conversation: &'a str,
+    pub turn: &'a str,
+    /// Codex was at work.
+    pub busy: bool,
 }
 
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -48,6 +85,7 @@ type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 pub struct Codex {
     out: Writer,
     answers: Receiver<Value>,
+    heard: Receiver<Value>,
     last_id: u64,
     timeout: Duration,
     proxy: Option<Child>,
@@ -135,17 +173,23 @@ impl Codex {
         handshake(&mut r, &mut w).map_err(offline)?;
         let out: Writer = Arc::new(Mutex::new(Box::new(w)));
         let (tx, answers) = channel();
+        let (tell, heard) = channel();
         let back = Arc::clone(&out);
         // Ends with the connection. Dropping `tx` is what tells a waiting call.
         thread::spawn(move || {
             while let Ok(Some(m)) = read_message(&mut r, &mut |p| send(&back, 0xA, p)) {
                 let Ok(v) = serde_json::from_slice::<Value>(&m) else { break };
-                if v.get("method").is_none() && tx.send(v).is_err() {
+                let sent = match v["method"].as_str() {
+                    Some(ASKS | SETTLED) => tell.send(v),
+                    Some(_) => continue,
+                    None => tx.send(v),
+                };
+                if sent.is_err() {
                     break;
                 }
             }
         });
-        let mut c = Codex { out, answers, last_id: 0, timeout, proxy: None };
+        let mut c = Codex { out, answers, heard, last_id: 0, timeout, proxy: None };
         c.call(Method::Initialize, json!({
             "clientInfo": {"name": "mcp-node-agent", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true},
@@ -215,6 +259,294 @@ impl Codex {
             return Err(Problem::Refused("この画像は見つかりません".to_string()));
         };
         load(source.unwrap_or_default())
+    }
+
+    /// What Codex may do in this conversation without asking. Only joining tells, so this joins
+    /// without changing anything, and leaves again.
+    pub fn rules(&mut self, id: &str) -> Result<Rules, Problem> {
+        plain(id)?;
+        if self.state(id)?.state == "closed" {
+            return Err(closed()); // joining would open it
+        }
+        let r = self.call(Method::ThreadResume, json!({"threadId": id, "excludeTurns": true}))?;
+        self.leave(id);
+        Ok(rules(&r))
+    }
+
+    fn state(&mut self, id: &str) -> Result<Conversation, Problem> {
+        let r = self.call(Method::ThreadRead, json!({"threadId": id, "includeTurns": false}))?;
+        Ok(conversation(&r["thread"], ""))
+    }
+
+    /// Sends a text, or adds it to the work in progress. `go` is asked last, right before the one
+    /// call that counts: an error before it means that nothing was sent.
+    pub fn reply(&mut self, seen: &Seen, text: &str, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        sendable(text)?;
+        let state = self.check(seen)?;
+        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+        let mut ask = json!({"threadId": seen.conversation, "input": input, "clientUserMessageId": format!("{OURS}{key}")});
+        let method = match (state.state, seen.busy) {
+            ("blocked", _) => return Err(Problem::Refused("確認待ちになっています。その機器の画面で答えてください".to_string())),
+            (_, false) if state.state != "idle" => return Err(Problem::Refused("作業が始まっていました。続きを読んでから送り直してください".to_string())),
+            (_, true) if state.state != "active" => return Err(Problem::Refused("作業が終わっていました。結果を読んでから送り直してください".to_string())),
+            _ if !state.can_reply => return Err(Problem::Refused("この会話には、外から文章を送れません".to_string())),
+            (_, true) => {
+                ask["expectedTurnId"] = json!(seen.turn);
+                Method::TurnSteer
+            }
+            (_, false) => Method::TurnStart,
+        };
+        go()?;
+        self.once(method, ask)
+    }
+
+    /// Ends the work that the sender saw. An open permission prompt ends with it, unanswered.
+    pub fn stop(&mut self, seen: &Seen, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        if !matches!(self.check(seen)?.state, "active" | "blocked") {
+            return Err(Problem::Refused("作業はもう終わっています".to_string()));
+        }
+        go()?;
+        self.once(Method::TurnInterrupt, json!({"threadId": seen.conversation, "turnId": seen.turn}))
+    }
+
+    /// The question that the conversation waits with.
+    pub fn question(&mut self, id: &str) -> Result<Option<Question>, Problem> {
+        plain(id)?;
+        let state = self.state(id)?;
+        if !state.question {
+            return if matches!(state.state, "idle" | "active") { self.open_question(id) } else { Ok(None) };
+        }
+        let found = self.asked(id);
+        self.leave(id);
+        Ok(found?.map(|r| question(&r["params"])))
+    }
+
+    /// The questions of the last turn that nobody has answered: of the first entry that has any.
+    /// With a new turn the human has moved on, and the terminal drops them too.
+    fn open_question(&mut self, id: &str) -> Result<Option<Question>, Problem> {
+        let (mut cursor, mut turn) = (None, Value::Null);
+        let (mut answered, mut asked) = (Vec::new(), Vec::new());
+        'all: for _ in 0..PAGES {
+            let ask = json!({"threadId": id, "limit": ENTRIES, "sortDirection": "desc", "cursor": cursor});
+            let r = self.call(Method::ItemsList, ask)?;
+            for e in list(&r)? {
+                if turn.is_null() {
+                    turn = e["turnId"].clone();
+                }
+                if e["turnId"] != turn {
+                    break 'all;
+                }
+                answered.extend(replies(&e["item"]).iter().map(|a| text(&a["questionItemId"])));
+                asked.push(later(e));
+            }
+            cursor = next(&r);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(asked.into_iter().rev().flatten().find_map(|mut q| {
+            q.parts.retain(|p| !answered.contains(&q.id) && !answered.contains(&question_id(&q.id, &p.id)));
+            (!q.parts.is_empty()).then_some(q)
+        }))
+    }
+
+    /// Answers the question `item`, if it is still open and the answers fit it.
+    pub fn answer(&mut self, seen: &Seen, item: &str, answers: &[Answer], key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        let over = || Problem::Refused("この質問は、もう終わっています".to_string());
+        let state = self.check(seen)?;
+        if !state.question {
+            let open = if state.state == "blocked" { None } else { self.open_question(seen.conversation)? };
+            let q = open.filter(|q| q.id == item && q.turn == seen.turn).ok_or_else(over)?;
+            return self.reply(seen, &envelope(&q, answers)?, key, go);
+        }
+        let found = self.asked(seen.conversation);
+        let sent = found.and_then(|r| {
+            let r = r.filter(|r| r["params"]["itemId"] == item && r["params"]["turnId"] == seen.turn).ok_or_else(over)?;
+            let result = fitting(&question(&r["params"]), answers)?;
+            let settled = |v: &Value| v["method"] == SETTLED && v["params"]["threadId"] == seen.conversation && v["params"]["requestId"] == r["id"];
+            if self.heard.try_iter().any(|v| settled(&v)) {
+                return Err(over());
+            }
+            go()?;
+            // Nothing answers an answer. What tells is that the question is settled.
+            let until = Instant::now() + self.timeout;
+            let mut told = send(&self.out, 0x1, json!({"id": r["id"], "result": result}).to_string().as_bytes()).is_ok();
+            while told {
+                match self.heard.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(v) if settled(&v) => return Ok(Sent { outcome: "submitted", why: String::new() }),
+                    Ok(_) => {}
+                    Err(_) => told = false,
+                }
+            }
+            Ok(Sent { outcome: "unknown", why: "Codex から返事がありません".to_string() })
+        });
+        self.leave(seen.conversation);
+        sent
+    }
+
+    /// Joins, which makes Codex ask here as well. The caller leaves again.
+    fn asked(&mut self, id: &str) -> Result<Option<Value>, Problem> {
+        while self.heard.try_recv().is_ok() {} // of an earlier visit
+        self.call(Method::ThreadResume, json!({"threadId": id, "excludeTurns": true}))?;
+        let until = Instant::now() + ASKED.min(self.timeout);
+        while let Ok(v) = self.heard.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if v["method"] == ASKS && v["params"]["threadId"] == id {
+                return Ok(Some(v));
+            }
+        }
+        Ok(None)
+    }
+
+    fn leave(&mut self, id: &str) {
+        let _ = self.call(Method::ThreadUnsubscribe, json!({"threadId": id}));
+    }
+
+    /// The conversation must be open on this machine and still at the turn that the sender saw.
+    fn check(&mut self, seen: &Seen) -> Result<Conversation, Problem> {
+        plain(seen.conversation)?;
+        plain(seen.turn)?;
+        let state = self.state(seen.conversation)?;
+        if state.state == "closed" {
+            return Err(closed());
+        }
+        let ask = json!({"threadId": seen.conversation, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"});
+        let r = self.call(Method::TurnsList, ask)?;
+        if list(&r)?.first().is_none_or(|t| t["id"] != seen.turn) {
+            return Err(Problem::Refused("会話が先に進んでいます。続きを読んでから送り直してください".to_string()));
+        }
+        Ok(state)
+    }
+
+    /// Never tried again. Without an answer nobody knows whether it happened.
+    fn once(&mut self, method: Method, params: Value) -> Result<Sent, Problem> {
+        match self.call(method, params) {
+            Ok(_) => Ok(Sent { outcome: "submitted", why: String::new() }),
+            Err(Problem::Offline(why)) => Ok(Sent { outcome: "unknown", why: format!("Codex から返事がありません（{why}）") }),
+            Err(other) => Err(other),
+        }
+    }
+}
+
+fn sendable(text: &str) -> Result<(), Problem> {
+    let odd = |c: char| c.is_control() && c != '\n' && c != '\t';
+    if text.trim().is_empty() || text.len() > MAX_MESSAGE || text.contains(odd) {
+        return Err(Problem::Refused("文章が空か、長すぎるか、使えない文字が入っています".to_string()));
+    }
+    Ok(())
+}
+
+fn question(p: &Value) -> Question {
+    let all = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let part = |q: &Value| {
+        let choices: Vec<Choice> = all(&q["options"]).iter().map(|o| Choice { label: text(&o["label"]), about: text(&o["description"]) }).collect();
+        Part {
+            id: text(&q["id"]),
+            title: text(&q["header"]),
+            text: text(&q["question"]),
+            free: choices.is_empty() || q["isOther"] == true,
+            choices,
+            secret: q["isSecret"] != false,
+        }
+    };
+    Question { id: text(&p["itemId"]), turn: text(&p["turnId"]), waits: true, parts: all(&p["questions"]).iter().map(part).collect() }
+}
+
+fn later(e: &Value) -> Option<Question> {
+    let asked = e["item"]["questions"].as_array().filter(|q| !q.is_empty())?;
+    let part = |(i, q): (usize, &Value)| {
+        let options = q["options"].as_array().cloned().unwrap_or_default();
+        let choices = options.iter().map(|o| Choice { label: text(o), about: String::new() }).collect();
+        Part { id: i.to_string(), title: String::new(), text: text(&q["title"]), choices, free: true, secret: false }
+    };
+    Some(Question { id: text(&e["item"]["id"]), turn: text(&e["turnId"]), waits: false, parts: asked.iter().enumerate().map(part).collect() })
+}
+
+/// The name that every app of Codex gives to one part of an entry.
+fn question_id(item: &str, part: &str) -> String {
+    json!([LATER, item, part.parse::<usize>().unwrap_or_default()]).to_string()
+}
+
+/// The answers in a message, if it is nothing but answers.
+fn replies(item: &Value) -> Vec<Value> {
+    let [only] = item["content"].as_array().map_or(&[][..], Vec::as_slice) else { return Vec::new() };
+    let inside = only["text"].as_str().and_then(|t| t.trim().strip_prefix(REPLY.0)?.strip_suffix(REPLY.1));
+    match inside.and_then(|j| serde_json::from_str(j).ok()) {
+        Some(Value::Array(all)) if all.iter().all(|a| a["questionItemId"].is_string()) => all,
+        Some(one) if one["questionItemId"].is_string() => vec![one],
+        _ => Vec::new(),
+    }
+}
+
+fn envelope(q: &Question, answers: &[Answer]) -> Result<String, Problem> {
+    let refuse = || Problem::Refused("答えが質問と合いません。読み込み直してください".to_string());
+    let mut all = Vec::new();
+    for p in &q.parts {
+        let Some(a) = answers.iter().find(|a| a.id == p.id) else { continue };
+        let said = match (a.choice.as_str(), a.note.trim()) {
+            (choice, "") if p.choices.iter().any(|c| c.label == choice) => choice,
+            ("", note) => {
+                sendable(note)?;
+                note
+            }
+            _ => return Err(refuse()),
+        };
+        let end = (0..=p.text.len().min(512)).rev().find(|i| p.text.is_char_boundary(*i)).unwrap_or(0);
+        let asked = p.text[..end].replace(['\n', '\r'], " ");
+        all.push(json!({"answer": said, "question": asked, "questionItemId": question_id(&q.id, &p.id)}));
+    }
+    if all.is_empty() || all.len() != answers.len() {
+        return Err(refuse());
+    }
+    Ok(format!("{}\n{}\n{}", REPLY.0, Value::Array(all), REPLY.1))
+}
+
+/// The answers as the terminal of Codex would send them: one for every part, and only what it offers.
+fn fitting(q: &Question, answers: &[Answer]) -> Result<Value, Problem> {
+    let refuse = || Problem::Refused("答えが質問と合いません。読み込み直してください".to_string());
+    if q.parts.is_empty() || q.parts.len() != answers.len() {
+        return Err(refuse());
+    }
+    let mut out = serde_json::Map::new();
+    for p in &q.parts {
+        let a = answers.iter().find(|a| a.id == p.id).ok_or_else(refuse)?;
+        let said: Vec<String> = match (a.choice.as_str(), a.note.trim()) {
+            _ if p.secret => return Err(Problem::Refused("この質問には、その機器の画面で答えてください".to_string())),
+            (choice, "") if p.choices.iter().any(|c| c.label == choice) => vec![choice.to_string()],
+            ("", note) if p.free => {
+                sendable(note)?;
+                let other = (!p.choices.is_empty()).then(|| OTHER.to_string());
+                other.into_iter().chain([format!("user_note: {note}")]).collect()
+            }
+            _ => return Err(refuse()),
+        };
+        out.insert(p.id.clone(), json!({"answers": said}));
+    }
+    Ok(json!({"answers": out}))
+}
+
+fn closed() -> Problem {
+    Problem::Refused("この会話は、その機器で開かれていません".to_string())
+}
+
+/// "other" is for what this version does not know. The page warns about it.
+fn rules(r: &Value) -> Rules {
+    let sandbox = &r["sandbox"];
+    let access = match sandbox["type"].as_str() {
+        Some("dangerFullAccess") => "all",
+        Some("workspaceWrite") => "folder",
+        Some("readOnly") => "read",
+        _ => "other",
+    };
+    Rules {
+        access,
+        network: access == "all" || sandbox["networkAccess"] == true || sandbox["networkAccess"] == "enabled",
+        ask: match r["approvalPolicy"].as_str() {
+            Some("never") => "never",
+            Some("on-request") => "request",
+            Some("untrusted") => "always",
+            _ => "other",
+        },
+        asks_human: r["approvalsReviewer"] == "user",
     }
 }
 
@@ -340,6 +672,7 @@ fn conversation(t: &Value, home: &str) -> Conversation {
         name: t["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(first_line).chars().take(80).collect(),
         folder: folder_name(t["cwd"].as_str().unwrap_or_default(), home),
         state,
+        question: status["activeFlags"].as_array().is_some_and(|f| f.iter().any(|f| f == "waitingOnUserInput")),
         can_reply: matches!(state, "idle" | "active") && t["canAcceptDirectInput"] != false,
         updated_at: t["updatedAt"].as_i64().unwrap_or_default(),
     }
@@ -368,7 +701,8 @@ fn entry(e: &Value) -> Option<Entry> {
                     other => parts.push(format!("（{other}）")),
                 }
             }
-            ("user", parts.join("\n"), String::new())
+            let said: Vec<String> = replies(i).iter().map(|a| format!("> {}\n{}", text(&a["question"]), text(&a["answer"]))).collect();
+            ("user", if said.is_empty() { parts.join("\n") } else { said.join("\n\n") }, String::new())
         }
         "agentMessage" | "plan" => ("assistant", text(&i["text"]), String::new()),
         "commandExecution" => ("command", text(&i["command"]), text(&i["aggregatedOutput"])),
@@ -408,6 +742,8 @@ fn entry(e: &Value) -> Option<Entry> {
         status: text(&i["status"]),
         exit: i["exitCode"].as_i64(),
         images: pictures(i).len(),
+        asks: later(e).is_some() || !replies(i).is_empty(),
+        web: i["clientId"].as_str().is_some_and(|c| c.starts_with(OURS)),
         cut: cut_text || cut_detail,
     })
 }

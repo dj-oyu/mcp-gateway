@@ -24,7 +24,7 @@ var (
 // request is what a machine is asked to do. The machine decides by itself whether it does it.
 type request struct {
 	ID     string `json:"id"`
-	Op     string `json:"op"` // "conversations" | "history" | "image"
+	Op     string `json:"op"` // "conversations" | "history" | "image" | "rules" | "question" | "send" | "stop" | "answer"
 	Client string `json:"client"`
 	Conv   string `json:"conversation,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
@@ -32,9 +32,14 @@ type request struct {
 	Turn   string `json:"turn,omitempty"`
 	Item   string `json:"item,omitempty"`
 	N      int    `json:"n,omitempty"` // which picture of the item
+	Text   string `json:"text,omitempty"`
+	Busy   bool   `json:"busy,omitempty"` // the sender saw the app at work
 
-	ctx  context.Context
-	done chan answer
+	Answers []said `json:"answers,omitempty"`
+
+	ctx   context.Context
+	done  chan answer
+	claim func() bool // for sends: whether it may leave now. They outlive the call that brought them.
 }
 
 type answer struct {
@@ -115,6 +120,29 @@ func (b *broker) ask(ctx context.Context, name string, r request) (answer, error
 	}
 }
 
+// deliver queues a send and waits a while for its outcome, which is in the store afterwards.
+func (b *broker) deliver(ctx context.Context, name string, r *request) {
+	ctx, cancel := context.WithTimeout(ctx, sendWait)
+	defer cancel()
+	r.ctx, r.done = ctx, make(chan answer, 1)
+	b.mu.Lock()
+	l := b.lines[name]
+	if l == nil || len(l.queue)+len(l.asked) >= maxWaiting {
+		b.mu.Unlock()
+		return // never queued, so it expires
+	}
+	l.queue = append(l.queue, r)
+	l.ring()
+	b.mu.Unlock()
+	select {
+	case <-r.done:
+	case <-ctx.Done():
+	}
+	b.mu.Lock()
+	delete(l.asked, r.ID)
+	b.mu.Unlock()
+}
+
 // next is called by a known machine. It returns nil when there is nothing to do for a while.
 func (b *broker) next(ctx context.Context, name string) *request {
 	ctx, cancel := context.WithTimeout(ctx, pollFor)
@@ -136,11 +164,16 @@ func (b *broker) next(ctx context.Context, name string) *request {
 		for len(l.queue) > 0 {
 			r := l.queue[0]
 			l.queue = l.queue[1:]
-			if r.ctx.Err() == nil { // else nobody waits for it any more
+			waiting := r.ctx.Err() == nil
+			if waiting {
 				l.asked[r.ID] = r
+			}
+			// A question that nobody waits for is dropped. A send goes out, if it still may.
+			if r.claim == nil && waiting || r.claim != nil && r.claim() {
 				b.mu.Unlock()
 				return r
 			}
+			delete(l.asked, r.ID)
 		}
 		wake := l.wake
 		b.mu.Unlock()

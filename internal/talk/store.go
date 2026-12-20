@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS codes (
   hash BLOB PRIMARY KEY, kind TEXT NOT NULL, node TEXT NOT NULL, approved_by TEXT NOT NULL, ends_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS nodes (
   name TEXT PRIMARY KEY, key_hash BLOB NOT NULL UNIQUE, joined_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS events (at INTEGER NOT NULL, what TEXT NOT NULL, detail TEXT NOT NULL);`)
+CREATE TABLE IF NOT EXISTS events (at INTEGER NOT NULL, what TEXT NOT NULL, detail TEXT NOT NULL);` + sendTable)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("talk store: %w", err)
@@ -268,8 +268,9 @@ func (s *store) session(token string) (*session, error) {
 func (s *store) fresh(v *session) bool { return s.now().Sub(v.VerifiedAt) <= verifyWindow }
 
 func (s *store) signOut(v *session) error {
-	_, err := s.db.Exec(`DELETE FROM sessions WHERE hash = ?`, v.hash)
-	return err
+	return s.tx(func(tx *sql.Tx, _ int64) error {
+		return errors.Join(withdraw(tx, `session = ?`, v.hash), run(tx, `DELETE FROM sessions WHERE hash = ?`, v.hash))
+	})
 }
 
 // revokePasskeys ends one passkey, or all for "". What it approved and nobody used yet ends too.
@@ -283,6 +284,9 @@ func (s *store) revokePasskeys(id string) error {
 			return errUnknown
 		}
 		if err := run(tx, `DELETE FROM sessions WHERE key = ? OR ? = ''`, id, id); err != nil {
+			return err
+		}
+		if err := withdraw(tx, `session NOT IN (SELECT hash FROM sessions) AND ?`, 1); err != nil {
 			return err
 		}
 		if err := run(tx, `DELETE FROM codes WHERE approved_by = ? OR ? = ''`, id, id); err != nil {
@@ -307,6 +311,9 @@ func (s *store) joinNode(codeHash []byte) (name, key string, err error) {
 			return err
 		}
 		if err := run(tx, `INSERT OR REPLACE INTO nodes VALUES (?,?,?,0)`, name, hashOf(key), now); err != nil {
+			return err
+		}
+		if err := withdraw(tx, `node = ?`, name); err != nil { // meant for the machine before it
 			return err
 		}
 		return note(tx, now, "node_joined", name)
@@ -336,6 +343,9 @@ func (s *store) removeNode(name string) error {
 		}
 		if n, _ := r.RowsAffected(); n == 0 {
 			return errUnknown
+		}
+		if err := withdraw(tx, `node = ?`, name); err != nil {
+			return err
 		}
 		return note(tx, now, "node_removed", name)
 	})

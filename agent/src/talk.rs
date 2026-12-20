@@ -4,7 +4,7 @@
 use crate::codex::Codex;
 use crate::hook::home_dir;
 use crate::talk_link;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug)]
 pub enum Problem {
@@ -42,7 +42,67 @@ pub struct Conversation {
     /// "idle" | "active" | "blocked" (waits for a permission or an answer) | "closed"
     pub state: &'static str,
     pub can_reply: bool,
+    /// Blocked by a question, which can be answered from elsewhere. Permissions cannot.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub question: bool,
     pub updated_at: i64,
+}
+
+/// What the AI wants to hear.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Question {
+    pub id: String,
+    pub turn: String,
+    /// The work stands still until all parts are answered. Else it goes on, and any part will do.
+    pub waits: bool,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Part {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub choices: Vec<Choice>,
+    /// Words of one's own are welcome too.
+    pub free: bool,
+    /// Asks for something like a password, which must not travel through here.
+    pub secret: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Choice {
+    pub label: String,
+    pub about: String,
+}
+
+/// For one part: one of its choices, or a note.
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct Answer {
+    pub id: String,
+    pub choice: String,
+    pub note: String,
+}
+
+/// What came of a message. After an error instead, nothing was sent.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Sent {
+    /// "submitted" | "unknown"
+    pub outcome: &'static str,
+    pub why: String,
+}
+
+/// How far the app goes by itself. Decided at the terminal, and only shown elsewhere.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Rules {
+    /// Where it may write: "all" | "folder" | "read" (nowhere) | "other"
+    pub access: &'static str,
+    pub network: bool,
+    /// When it asks first: "always" | "request" (to go beyond) | "never" | "other"
+    pub ask: &'static str,
+    /// Else another AI answers.
+    pub asks_human: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -68,6 +128,12 @@ pub struct Entry {
     /// Something in the middle was left out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// Holds a question, or the answer to one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
+    /// Sent from another device, not typed at the terminal.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub web: bool,
 }
 
 fn is_zero(n: &usize) -> bool {

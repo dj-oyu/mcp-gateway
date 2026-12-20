@@ -23,7 +23,7 @@ fn new_files_hold_every_event() {
         serde_json::json!([{"hooks": [{"type": "command", "command": EXE, "args": ["hook", "--client", "claude-code"], "timeout": 5}]}])
     );
     let v = value(&install("codex", "{}"));
-    assert_eq!(v["hooks"].as_object().unwrap().len(), 8);
+    assert_eq!(v["hooks"].as_object().unwrap().len(), 9);
     assert_eq!(v["hooks"]["PreModelRequest"][0]["hooks"][0]["command"], format!("{EXE} hook --client codex"));
     let v = value(&install("antigravity", " \n"));
     assert_eq!(v["attention"]["PreInvocation"][0]["command"], format!("{EXE} hook --client antigravity"));
@@ -140,7 +140,29 @@ fn codex_hooks_never_change_by_themselves() {
     got.sort();
     let hook = |e: &str, t: u8| format!(r#"{e} {{"command":"{EXE} hook --client codex","timeout":{t},"type":"command"}}"#);
     assert_eq!(got, [
-        hook("Interrupt", 1), hook("PermissionRequest", 5), hook("PostToolUse", 5), hook("PreModelRequest", 5),
+        hook("Interrupt", 1), hook("PermissionRequest", 5), hook("PostToolUse", 5), hook("PreModelRequest", 5), hook("PreToolUse", 5),
         hook("SessionEnd", 1), hook("Stop", 5), hook("SubagentStop", 5), hook("UserPromptSubmit", 5),
     ]);
+}
+
+#[test]
+fn only_questions_run_the_hook_before_a_tool() {
+    let v = value(&install("codex", ""));
+    assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "^(message_user)?request_user_input(_async)?$");
+    assert!(v["hooks"]["PostToolUse"][0].get("matcher").is_none());
+}
+
+#[test]
+fn a_changed_matcher_reaches_files_written_before() {
+    let now = install("codex", "");
+    let old = now.replace("^(message_user)?request_user_input(_async)?$", "^request_user_input$");
+    assert_ne!(old, now);
+    assert_eq!(install("codex", &old), now);
+    // Beside a hook of the user, whose matcher is theirs, ours moves out.
+    let ours = value(&now)["hooks"]["PreToolUse"][0].clone();
+    let theirs = serde_json::json!({"type": "command", "command": "mine"});
+    let mut doc = value(&now);
+    doc["hooks"]["PreToolUse"] = serde_json::json!([{"matcher": "Bash", "hooks": [theirs, ours["hooks"][0]]}]);
+    let got = value(&install("codex", &doc.to_string()));
+    assert_eq!(got["hooks"]["PreToolUse"], serde_json::json!([{"matcher": "Bash", "hooks": [theirs]}, ours]));
 }

@@ -43,3 +43,15 @@ mcp-talk-admin enroll
 | 登録した端末をすべてなくした | gateway 機で `mcp-talk-admin revoke-all`、続けて `mcp-talk-admin enroll` |
 | すぐに全部止めたい | gateway 機で `sudo systemctl disable --now mcp-talk` |
 | 取り除く | 上に加えて `sudo tailscale serve --https=8444 off`、`/etc/mcp-talk` と `/var/lib/mcp-talk` を消す |
+
+## iPhone で開けないとき
+
+iCloud プライベートリレーがオンの iPhone では、gateway の名前が Funnel 用の公開側の住所に変換され、8444 が開かないことがある（[tailscale/tailscale#21677](https://github.com/tailscale/tailscale/issues/21677)）。Tailscale のポリシーに次を足し、iPhone の Tailscale をつなぎ直すと、プライベートリレーをオンにしたまま開ける（2026-12-20 に実機で確認）。公式の修正ではなく、利用者が見つけた回避策である。
+
+```json
+"nodeAttrs": [
+    {"target": ["<iPhone の Tailscale IP>"], "attr": ["disable-split-dns-when-no-custom-resolvers"]}
+]
+```
+
+IP アドレスで `https://` を開いても、証明書が名前にだけ出ているため接続できない。`http://` ではパスキーが使えない。

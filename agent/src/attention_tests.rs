@@ -202,3 +202,25 @@ fn tokens_are_long_and_never_repeat() {
     let (a, b) = (random_hex(32), random_hex(32));
     assert!(a.len() == 64 && a != b && a[..16] != a[16..32]);
 }
+
+#[test]
+fn a_notice_names_the_conversation_but_not_its_text() {
+    let p = notice("pc", "c-1", "Web からの返信", "送りました");
+    let v: serde_json::Value = serde_json::from_slice(&p.body).unwrap();
+    assert_eq!(v["source"], json!({"node": "pc", "client": "talk", "session": "c-1", "label": "Web からの返信"}));
+    assert_eq!((&v["kind"], &v["text"], v["id"] == json!(p.id)), (&json!("done"), &json!("送りました"), true));
+}
+
+#[test]
+fn a_question_stays_open_while_the_work_goes_on() {
+    let ask = || Report { lasting: true, text: "Q".into(), ..wait("", "ask") };
+    // Neither its own result nor later steps answer it. The next prompt does.
+    assert_eq!(play(vec![ask(), resume("", "ask"), resume("", "Bash"), resume("", "*"), rep("running")]), "blockedQ - - - running");
+    // The end of the work is news, once, and the question is still open.
+    let done = || Report { text: "D".into(), ..rep("done") };
+    assert_eq!(play(vec![ask(), done(), done(), rep("running"), done()]), "blockedQ blockedD。Q - running doneD");
+    assert_eq!(play(vec![ask(), rep("closed")]), "blockedQ closed");
+    // A permission asked meanwhile is answered on its own.
+    assert_eq!(play(vec![ask(), wait("", "Bash"), resume("", "Bash"), rep("running")]), "blockedQ - - running");
+    assert_eq!(play(vec![wait("", "Bash"), ask(), resume("", "Bash")]), "blockedBash? - blockedQ");
+}

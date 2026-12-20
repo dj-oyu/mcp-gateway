@@ -276,3 +276,312 @@ fn network_paths_are_never_opened() {
         assert!(matches!(load(bad), Err(Problem::Refused(why)) if why.contains("保存されていない")), "{bad}");
     }
 }
+
+/// Codex with one conversation "a" in the given state, whose last turn is "t2".
+fn open(status: Value) -> (Codex, Seen) {
+    serve(move |m| match m["method"].as_str() {
+        Some("thread/read") => reply(m, json!({"thread": {"id": "a", "cwd": "/x", "status": status, "canAcceptDirectInput": true}})),
+        Some("thread/turns/list") => reply(m, json!({"data": [{"id": "t2", "status": "completed"}]})),
+        Some("thread/resume") => reply(m, json!({"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite", "networkAccess": false}})),
+        _ => reply(m, json!({})),
+    })
+}
+fn at<'a>(turn: &'a str, busy: bool) -> super::Seen<'a> {
+    super::Seen { conversation: "a", turn, busy }
+}
+
+#[test]
+fn a_reply_carries_the_text_and_nothing_else() {
+    let sent = |r: Result<Sent, Problem>| r.is_ok_and(|s| s.outcome == "submitted");
+    let text = "/quit\n!rm -rf x\t{\"cwd\":1}";
+    let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+
+    let (mut c, seen) = open(json!({"type": "idle"}));
+    assert!(sent(c.reply(&at("t2", false), text, "K1", &|| Ok(()))));
+    let last = seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!((&last["method"], &last["params"]), (&json!("turn/start"), &json!({"threadId": "a", "input": input, "clientUserMessageId": "web-K1"})));
+
+    let (mut c, seen) = open(json!({"type": "active", "activeFlags": []}));
+    assert!(sent(c.reply(&at("t2", true), text, "K2", &|| Ok(()))));
+    let last = seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!((&last["method"], &last["params"]), (&json!("turn/steer"), &json!({"threadId": "a", "input": input, "clientUserMessageId": "web-K2", "expectedTurnId": "t2"})));
+    assert!(sent(c.stop(&at("t2", true), &|| Ok(()))));
+    let last = seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!((&last["method"], &last["params"]), (&json!("turn/interrupt"), &json!({"threadId": "a", "turnId": "t2"})));
+}
+
+#[test]
+fn nothing_is_sent_unless_everything_is_as_the_sender_saw_it() {
+    let idle = || json!({"type": "idle"});
+    let active = || json!({"type": "active", "activeFlags": []});
+    let asks = || json!({"type": "active", "activeFlags": ["waitingOnApproval"]});
+    let closed = || json!({"type": "notLoaded"});
+    let long = "あ".repeat(11_000);
+    let changes = |seen: &Seen| methods(seen).iter().any(|m| m.starts_with("turn/") || m == "thread/resume");
+    for (what, status, turn, busy, text) in [
+        ("moved on", idle(), "t1", false, "x"),
+        ("moved on while busy", active(), "t1", true, "x"),
+        ("began to work", active(), "t2", false, "x"),
+        ("finished", idle(), "t2", true, "x"),
+        ("asks for permission", asks(), "t2", true, "y"),
+        ("asks for permission, seen idle", asks(), "t2", false, "y"),
+        ("not open", closed(), "t2", false, "x"),
+        ("empty", idle(), "t2", false, " \n "),
+        ("too long", idle(), "t2", false, long.as_str()),
+        ("control characters", idle(), "t2", false, "a\u{1b}[201~"),
+        ("odd turn", idle(), "../t2", false, "x"),
+    ] {
+        let (mut c, seen) = open(status);
+        let asked = std::cell::Cell::new(false);
+        let r = c.reply(&at(turn, busy), text, "K", &|| {
+            asked.set(true);
+            Ok(())
+        });
+        assert!(matches!(r, Err(Problem::Refused(_))) && !asked.get() && !changes(&seen), "{what}");
+    }
+    for (what, status, turn) in [("idle", idle(), "t2"), ("another turn", active(), "t1"), ("not open", closed(), "t2")] {
+        let (mut c, seen) = open(status);
+        assert!(c.stop(&at(turn, true), &|| Ok(())).is_err() && !changes(&seen), "stop: {what}");
+    }
+    // Stopping is how an unwanted question is turned down from afar.
+    let (mut c, seen) = open(asks());
+    assert!(c.stop(&at("t2", true), &|| Ok(())).is_ok() && methods(&seen).last().unwrap() == "turn/interrupt");
+    // The last word before the call is with `go`.
+    let (mut c, seen) = open(active());
+    let no = || Err(Problem::Refused("no".to_string()));
+    assert!(c.reply(&at("t2", true), "x", "K", &no).is_err() && c.stop(&at("t2", true), &no).is_err() && !changes(&seen));
+}
+
+#[test]
+fn without_an_answer_it_may_have_been_sent() {
+    let (mut c, seen) = serve(|m| match m["method"].as_str() {
+        Some("thread/read") => reply(m, json!({"thread": {"id": "a", "status": {"type": "idle"}}})),
+        Some("thread/turns/list") => reply(m, json!({"data": [{"id": "t2"}]})),
+        Some("turn/start") => vec![json!("hang up")],
+        _ => reply(m, json!({})),
+    });
+    assert_eq!(c.reply(&at("t2", false), "x", "K", &|| Ok(())).ok().unwrap().outcome, "unknown");
+    assert_eq!(methods(&seen).iter().filter(|m| *m == "turn/start").count(), 1);
+    // Refused by Codex itself: it was not.
+    let (mut c, _) = serve(|m| match m["method"].as_str() {
+        Some("thread/read") => reply(m, json!({"thread": {"id": "a", "status": {"type": "idle"}}})),
+        Some("thread/turns/list") => reply(m, json!({"data": [{"id": "t2"}]})),
+        Some("turn/start") => vec![json!({"id": m["id"], "error": {"message": "thread not found"}})],
+        _ => reply(m, json!({})),
+    });
+    assert!(matches!(c.reply(&at("t2", false), "x", "K", &|| Ok(())), Err(Problem::Refused(_))));
+}
+
+#[test]
+fn rules_are_read_without_changing_them() {
+    let (mut c, seen) = open(json!({"type": "idle"}));
+    assert_eq!(c.rules("a").ok().unwrap(), Rules { access: "folder", network: false, ask: "request", asks_human: true });
+    assert_eq!(methods(&seen)[2..], ["thread/read", "thread/resume", "thread/unsubscribe"]);
+    assert_eq!(seen.lock().unwrap()[3]["params"], json!({"threadId": "a", "excludeTurns": true}));
+    let (mut c, seen) = open(json!({"type": "notLoaded"}));
+    assert!(c.rules("a").is_err() && methods(&seen).last().unwrap() == "thread/read", "joining would open it");
+
+    let all = rules(&json!({"approvalPolicy": "never", "approvalsReviewer": "auto_review", "sandbox": {"type": "dangerFullAccess"}}));
+    assert_eq!(all, Rules { access: "all", network: true, ask: "never", asks_human: false });
+    let new = rules(&json!({"approvalPolicy": {"granular": {}}, "sandbox": {"type": "new", "networkAccess": "enabled"}}));
+    assert_eq!(new, Rules { access: "other", network: true, ask: "other", asks_human: false });
+}
+
+#[test]
+fn what_came_from_another_device_is_marked() {
+    let e = |client: Value| entry(&json!({"turnId": "t", "item": {"type": "userMessage", "id": "i", "clientId": client, "content": []}})).unwrap().web;
+    assert!(e(json!("web-K1")) && !e(json!("other")) && !e(Value::Null));
+}
+
+/// Codex that waits with a question of two parts. Whoever joins is asked, between noise.
+fn asking(after_answer: fn(&Value) -> Vec<Value>) -> (Codex, Seen) {
+    let ask = |thread: &str, item: &str| json!({"id": 0, "method": ASKS, "params": {"threadId": thread, "turnId": "t2", "itemId": item,
+        "questions": [
+            {"id": "color", "header": "色", "question": "どの色?", "isOther": true, "isSecret": false,
+                "options": [{"label": "赤", "description": "暖かい"}, {"label": "青", "description": "涼しい"}]},
+            {"id": "size", "header": "大きさ", "question": "どの大きさ?", "isOther": false, "isSecret": false,
+                "options": [{"label": "大", "description": ""}]},
+        ]}});
+    serve(move |m| match m["method"].as_str() {
+        Some("thread/read") => reply(m, json!({"thread": {"id": "a", "cwd": "/x", "canAcceptDirectInput": true,
+            "status": {"type": "active", "activeFlags": ["waitingOnUserInput"]}}})),
+        Some("thread/turns/list") => reply(m, json!({"data": [{"id": "t2"}]})),
+        Some("thread/resume") => {
+            let mut out = reply(m, json!({}));
+            out.push(json!({"id": 7, "method": "item/commandExecution/requestApproval", "params": {"threadId": "a"}}));
+            out.push(ask("other", "q0"));
+            out.push(ask("a", "q1"));
+            out
+        }
+        None => after_answer(m),
+        _ => reply(m, json!({})),
+    })
+}
+
+fn settled(_: &Value) -> Vec<Value> {
+    let done = |id: i64| json!({"method": SETTLED, "params": {"threadId": "a", "requestId": id}});
+    vec![done(7), done(0)]
+}
+
+fn said(id: &str, choice: &str, note: &str) -> Answer {
+    Answer { id: id.to_string(), choice: choice.to_string(), note: note.to_string() }
+}
+
+fn answers(seen: &Seen) -> Vec<Value> {
+    seen.lock().unwrap().iter().filter(|m| m.get("method").is_none()).cloned().collect()
+}
+
+#[test]
+fn a_question_is_read_without_answering_it() {
+    let (mut c, seen) = asking(settled);
+    let q = serde_json::to_value(c.question("a").unwrap()).unwrap();
+    assert_eq!(q, json!({"id": "q1", "turn": "t2", "waits": true, "parts": [
+        {"id": "color", "title": "色", "text": "どの色?", "free": true, "secret": false,
+            "choices": [{"label": "赤", "about": "暖かい"}, {"label": "青", "about": "涼しい"}]},
+        {"id": "size", "title": "大きさ", "text": "どの大きさ?", "free": false, "secret": false, "choices": [{"label": "大", "about": ""}]},
+    ]}));
+    assert_eq!(methods(&seen)[2..], ["thread/read", "thread/resume", "thread/unsubscribe"]);
+    // A permission is no question: nothing is joined for it.
+    let (mut c, seen) = open(json!({"type": "active", "activeFlags": ["waitingOnApproval"]}));
+    assert!(c.question("a").unwrap().is_none() && methods(&seen).len() == 3);
+    let (mut c, _) = open(json!({"type": "active", "activeFlags": ["waitingOnApproval"]}));
+    assert!(c.answer(&at("t2", true), "q1", &[], "K", &|| panic!()).is_err());
+}
+
+#[test]
+fn an_answer_goes_to_its_question_only() {
+    let good = || vec![said("size", "大", ""), said("color", "青", "")];
+    let (mut c, seen) = asking(settled);
+    assert_eq!(c.answer(&at("t2", true), "q1", &good(), "K", &|| Ok(())).unwrap().outcome, "submitted");
+    assert_eq!(answers(&seen), [json!({"id": 0, "result": {"answers": {"color": {"answers": ["青"]}, "size": {"answers": ["大"]}}}})]);
+    assert_eq!(methods(&seen).last().unwrap(), "thread/unsubscribe");
+
+    let (mut c, seen) = asking(settled);
+    c.answer(&at("t2", true), "q1", &[said("color", "", " 緑\n"), said("size", "大", "")], "K", &|| Ok(())).unwrap();
+    assert_eq!(answers(&seen)[0]["result"]["answers"]["color"], json!({"answers": ["None of the above", "user_note: 緑"]}));
+
+    for (what, turn, item, a) in [
+        ("another question", "t2", "q9", good()),
+        ("another turn", "t1", "q1", good()),
+        ("one part left out", "t2", "q1", vec![said("color", "青", "")]),
+        ("the same part twice", "t2", "q1", vec![said("color", "青", ""), said("color", "赤", "")]),
+        ("not offered", "t2", "q1", vec![said("color", "黒", ""), said("size", "大", "")]),
+        ("nothing said", "t2", "q1", vec![said("color", "", " "), said("size", "大", "")]),
+        ("no room for a note", "t2", "q1", vec![said("color", "青", ""), said("size", "", "中")]),
+        ("both", "t2", "q1", vec![said("color", "青", "緑"), said("size", "大", "")]),
+        ("control characters", "t2", "q1", vec![said("color", "", "a\u{1b}[201~"), said("size", "大", "")]),
+    ] {
+        let (mut c, seen) = asking(settled);
+        assert!(matches!(c.answer(&at(turn, true), item, &a, "K", &|| panic!("{what}")), Err(Problem::Refused(_))), "{what}");
+        assert!(answers(&seen).is_empty(), "{what}");
+    }
+    let (mut c, seen) = asking(settled);
+    let no = || Err(Problem::Refused("no".to_string()));
+    assert!(c.answer(&at("t2", true), "q1", &good(), "K", &no).is_err() && answers(&seen).is_empty());
+    // Without the news that this very question is settled, nobody knows.
+    let other = |_: &Value| vec![json!({"method": SETTLED, "params": {"threadId": "a", "requestId": 7}}), json!("hang up")];
+    for silence in [|_: &Value| vec![json!("hang up")], other] {
+        let (mut c, _) = asking(silence);
+        assert_eq!(c.answer(&at("t2", true), "q1", &good(), "K", &|| Ok(())).unwrap().outcome, "unknown");
+    }
+}
+
+#[test]
+fn secrets_are_not_asked_for_elsewhere() {
+    let q = question(&json!({"itemId": "q", "turnId": "t", "questions": [{"id": "p", "question": "パスワードは?", "isSecret": true, "options": null}]}));
+    assert!(q.parts[0].secret && q.parts[0].free);
+    assert!(fitting(&q, &[said("p", "", "x")]).is_err());
+}
+
+/// Codex whose last turn "t2" holds these entries, newest first, on pages of two.
+fn with_items(status: Value, items: Vec<Value>) -> (Codex, Seen) {
+    serve(move |m| match m["method"].as_str() {
+        Some("thread/read") => reply(m, json!({"thread": {"id": "a", "cwd": "/x", "status": status, "canAcceptDirectInput": true}})),
+        Some("thread/turns/list") => reply(m, json!({"data": [{"id": "t2"}]})),
+        Some("thread/items/list") => {
+            let from: usize = m["params"]["cursor"].as_str().map_or(0, |c| c.parse().unwrap());
+            let more = (from + 2 < items.len()).then(|| (from + 2).to_string());
+            reply(m, json!({"data": items[from..(from + 2).min(items.len())], "nextCursor": more}))
+        }
+        _ => reply(m, json!({})),
+    })
+}
+
+fn asks_later(turn: &str, id: &str) -> Value {
+    json!({"turnId": turn, "item": {"type": "agentMessage", "id": id, "text": "どの色?\n- 赤\n- 青\n\n名前は?", "delivery": "async",
+        "questions": [{"title": "どの色?\n明るめで", "options": ["赤", "青"]}, {"title": "名前は?", "options": null}]}})
+}
+
+fn answered(text: &str) -> Value {
+    json!({"turnId": "t2", "item": {"type": "userMessage", "id": "u9", "content": [{"type": "text", "text": text}]}})
+}
+
+const ANSWER: &str = "<send_user_message_question_reply>\n[{\"answer\":\"青\",\"question\":\"どの色? 明るめで\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"q1\\\",0]\"}]\n</send_user_message_question_reply>";
+
+#[test]
+fn questions_that_the_work_does_not_wait_for() {
+    let work = || json!({"turnId": "t2", "item": {"type": "commandExecution", "id": "c", "command": "ls"}});
+    let active = || json!({"type": "active", "activeFlags": []});
+    let idle = || json!({"type": "idle"});
+    let open = |c: &mut Codex| c.question("a").unwrap().map(|q| (q.id, q.turn, q.waits, q.parts.iter().map(|p| p.id.clone()).collect::<String>()));
+    let both = Some(("q1".to_string(), "t2".to_string(), false, "01".to_string()));
+
+    // Found behind later work, without joining.
+    let (mut c, seen) = with_items(active(), vec![work(), work(), work(), asks_later("t2", "q1")]);
+    assert_eq!(open(&mut c), both);
+    assert!(!methods(&seen).iter().any(|m| m == "thread/resume"));
+    let q = serde_json::to_value(c.question("a").unwrap()).unwrap();
+    assert_eq!(q["parts"], json!([
+        {"id": "0", "title": "", "text": "どの色?\n明るめで", "choices": [{"label": "赤", "about": ""}, {"label": "青", "about": ""}], "free": true, "secret": false},
+        {"id": "1", "title": "", "text": "名前は?", "choices": [], "free": true, "secret": false}]));
+    // The human has moved on.
+    let (mut c, _) = with_items(idle(), vec![work(), asks_later("t1", "q1")]);
+    assert_eq!(open(&mut c), None);
+    // Part 0 is answered, here or elsewhere; then all of it, in the words of an older app.
+    let (mut c, _) = with_items(idle(), vec![answered(ANSWER), asks_later("t2", "q1")]);
+    assert_eq!(open(&mut c).unwrap().3, "1");
+    assert!(c.answer(&at("t2", false), "q1", &[said("0", "赤", "")], "K", &|| panic!()).is_err());
+    let whole = ANSWER.replace("[\\\"request_user_input_async\\\",\\\"q1\\\",0]", "q1");
+    let (mut c, _) = with_items(idle(), vec![answered(&whole), asks_later("t2", "q1")]);
+    assert_eq!(open(&mut c), None);
+    // The first of several comes first.
+    let (mut c, _) = with_items(idle(), vec![asks_later("t2", "q2"), asks_later("t2", "q1")]);
+    assert_eq!(open(&mut c), both);
+
+    // Answering is sending a message that names the question.
+    for (status, busy, method) in [(active(), true, "turn/steer"), (idle(), false, "turn/start")] {
+        let (mut c, seen) = with_items(status, vec![work(), asks_later("t2", "q1")]);
+        assert_eq!(c.answer(&at("t2", busy), "q1", &[said("0", "青", "")], "K", &|| Ok(())).unwrap().outcome, "submitted");
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert_eq!((&last["method"], &last["params"]["input"][0]["text"]), (&json!(method), &json!(ANSWER)));
+        assert_eq!(last["params"]["clientUserMessageId"], "web-K");
+    }
+    let asks = json!({"type": "active", "activeFlags": ["waitingOnApproval"]});
+    for (what, status, item, a) in [
+        ("another question", idle(), "q9", vec![said("0", "青", "")]),
+        ("nothing", idle(), "q1", vec![]),
+        ("no such part", idle(), "q1", vec![said("0", "青", ""), said("7", "", "x")]),
+        ("not offered", idle(), "q1", vec![said("0", "黒", "")]),
+        ("both", idle(), "q1", vec![said("0", "青", "x")]),
+        ("empty", idle(), "q1", vec![said("1", "", " ")]),
+        ("control characters", idle(), "q1", vec![said("1", "", "a\u{1b}[201~")]),
+        ("permission open", asks, "q1", vec![said("0", "青", "")]),
+        ("began to work", active(), "q1", vec![said("0", "青", "")]),
+    ] {
+        let (mut c, seen) = with_items(status, vec![asks_later("t2", "q1")]);
+        assert!(matches!(c.answer(&at("t2", false), item, &a, "K", &|| panic!("{what}")), Err(Problem::Refused(_))), "{what}");
+        assert!(!methods(&seen).iter().any(|m| m.starts_with("turn/")), "{what}");
+    }
+}
+
+#[test]
+fn answers_read_like_answers() {
+    let e = entry(&answered(ANSWER)).unwrap();
+    assert_eq!((e.text.as_str(), e.asks), ("> どの色? 明るめで\n青", true));
+    assert!(entry(&asks_later("t", "q")).unwrap().asks);
+    for plain in ["hi", "x <send_user_message_question_reply>{}</send_user_message_question_reply>",
+        "<send_user_message_question_reply>[{}]</send_user_message_question_reply>", "<send_user_message_question_reply>"] {
+        let e = entry(&answered(plain)).unwrap();
+        assert!(e.text == plain && !e.asks, "{plain}");
+    }
+}

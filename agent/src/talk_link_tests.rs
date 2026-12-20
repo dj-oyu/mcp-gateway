@@ -27,7 +27,7 @@ fn server(answers: Vec<(u16, Value)>) -> (Link, Receiver<(String, String, Value)
 fn asks_answers_and_stops_when_switched_off() {
     let ask = json!({"id": "A1", "op": "history", "client": "codex", "conversation": "c", "cursor": ""});
     let (link, seen) = server(vec![(200, ask.clone()), (200, json!({}))]);
-    let done = turn(&link, || true, |a| Ok(Reply::Json(json!([a.op, a.client, a.conversation]))));
+    let done = turn(&link, || true, |a, _| Ok(Reply::Json(json!([a.op, a.client, a.conversation]))));
     assert_eq!(done, Turn::Answered);
     assert_eq!(seen.recv().unwrap(), ("/node/poll".to_string(), "Bearer K".to_string(), Value::Null));
     let (path, auth, body) = seen.recv().unwrap();
@@ -37,7 +37,7 @@ fn asks_answers_and_stops_when_switched_off() {
     // Switched off while the call was waiting: nothing is done and nothing is sent.
     let (link, seen) = server(vec![(200, ask)]);
     let touched = Cell::new(false);
-    let quiet = turn(&link, || false, |_| {
+    let quiet = turn(&link, || false, |_, _| {
         touched.set(true);
         Ok(Reply::Json(Value::Null))
     });
@@ -57,16 +57,16 @@ fn other_answers_of_the_server() {
         (200, odd, "Failed"),
     ] {
         let (link, _seen) = server(vec![(status, body)]);
-        let got = format!("{:?}", turn(&link, || true, |_| panic!("nothing to do")));
+        let got = format!("{:?}", turn(&link, || true, |_, _| panic!("nothing to do")));
         assert!(got.starts_with(want), "{status}: {got}");
     }
 }
 
 #[test]
 fn only_listed_requests_are_answered() {
-    for (client, op) in [("codex", "send"), ("codex", "command/exec"), ("codex", "file"), ("claude-code", "image"), ("codex", ""), ("claude-code", "history"), ("", "conversations")] {
+    for (client, op) in [("claude-code", "send"), ("codex", "command/exec"), ("codex", "file"), ("claude-code", "image"), ("codex", ""), ("claude-code", "history"), ("", "conversations")] {
         let ask = Ask { op: op.to_string(), client: client.to_string(), ..Ask::default() };
-        assert!(matches!(Apps::default().answer(&ask), Err(Problem::Refused(_))), "{client} {op}");
+        assert!(matches!(Apps::default().answer(&ask, &|| true), Err(Problem::Refused(_))), "{client} {op}");
     }
     assert_eq!(envelope(Problem::Offline("x".to_string())), json!({"problem": {"kind": "offline", "why": "x"}}));
 }
@@ -97,10 +97,36 @@ fn a_picture_travels_as_it_is() {
         }
         got
     });
-    let done = turn(&link, || true, |a| {
+    let done = turn(&link, || true, |a, _| {
         assert_eq!((a.turn.as_str(), a.item.as_str(), a.n), ("t", "i", 2));
         Ok(Reply::Image(Image { kind: "image/png", body: vec![0, 255, 10] }))
     });
     assert_eq!(done, Turn::Answered);
     assert_eq!(server.join().unwrap()[1], ("image/png".to_string(), vec![0, 255, 10]));
+}
+
+#[test]
+fn each_message_is_marked_once_and_before_it_is_sent() {
+    let dir = std::env::temp_dir().join(format!("talk-sent-{}", std::process::id()));
+    let file = dir.join("talk-sent.txt");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(mark(&file, "A1").is_ok());
+    assert!(matches!(mark(&file, "A1"), Err(Problem::Refused(_))));
+    assert!(mark(&file, "A").is_ok(), "part of another ID");
+    // It stays short, and never forgets the newest.
+    let many: String = (0..LEDGER).map(|i| format!("B{i}\n")).collect();
+    std::fs::write(&file, many).unwrap();
+    let last = format!("B{}", LEDGER - 1);
+    assert!(mark(&file, &last).is_err() && mark(&file, "C0").is_ok());
+    assert!(mark(&file, &last).is_err() && mark(&file, "C0").is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), LEDGER / 2 + 1);
+    // Switched off or too old at the last moment: not sent, and not marked either.
+    assert!(last_word(false, Duration::ZERO, &file, "D1").is_err());
+    assert!(last_word(true, HOLD + Duration::from_millis(1), &file, "D1").is_err());
+    assert!(last_word(true, HOLD, &file, "D1").is_ok() && last_word(true, HOLD, &file, "D1").is_err());
+    // What cannot be written down is not sent.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(mark(&file, "C1").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -225,13 +225,14 @@ Claude Code・Codex・Antigravity のフックは、いずれもコマンドを�
 | 共通形式 | Claude Code | Codex | Antigravity |
 | :--- | :--- | :--- | :--- |
 | `running` | `UserPromptSubmit` | 同左 | `PreInvocation` |
-| `blocked` | `PermissionRequest`、`Notification`（`permission_prompt`、`elicitation_*`） | `PermissionRequest` | 対応するイベントが文書にない |
+| `blocked` | `PermissionRequest`、`Notification`（`permission_prompt`、`elicitation_*`） | `PermissionRequest`、`PreToolUse`（選択式の質問 `request_user_input` と `request_user_input_async` だけ） | 対応するイベントが文書にない |
 | 待ちの終わり → `running` | `PostToolUse`、`PostToolUseFailure`、`PostToolBatch`、`SubagentStop` | `PostToolUse`、`PreModelRequest`、`SubagentStop` | — |
 | `done` | `Stop` | `Stop` | `Stop` |
 | `failed` | `StopFailure` | 対応するイベントが文書にない | `Stop`（`error` あり） |
 | `closed` | `Interrupt`、`SessionEnd` | 同左 | — |
 
 - Claude Code の `Notification` は約 6 秒遅れ、設定で無効にもできる。このため `PermissionRequest` を主とし、`Notification` は **取りこぼしたときだけ** 使う。
+- Codex には質問のためのイベントがなく、質問の前に動くのは `PreToolUse` だけである。ほかのツールでは起動しないよう `matcher` で絞る。質問の文は送らない。
 - 中断（`Interrupt`）は人間が自分で止めたものなので、待ちを開かない。
 
 **対応表**: JSON とし、既定値（`agent/clients/*.json`）をバイナリに埋め込む。`NODE_CLIENTS_DIR` に同名のファイルを置けば丸ごと置き換わり、新しい名前なら別のアプリを足せる。アプリ側の仕様変更に gateway の更新は要らない。壊れたファイルは無視して既定値を使い、起動時にログへ出す。
@@ -254,6 +255,7 @@ Claude Code・Codex・Antigravity のフックは、いずれもコマンドを�
 
 - 待ちは、許可を求めた **エージェント（本体かサブエージェントか）とツール** の組で覚える。同じ組の完了だけが待ちを終わらせる。並行する別のツールの完了で、見るべき待ちを消さないためである。
 - 拒否するとツールの結果は届かない。次の段階に進んだ知らせ（`PostToolBatch`、`PreModelRequest`）で、そのエージェントの待ちをすべて終える。
+- 作業を止めない質問（Codex の `request_user_input_async`）の待ちは、ツールの完了や作業の終わりでは閉じず、次の指示か答えで閉じる。質問が残ったまま作業が終わったら、「応答が終わりました。質問に答えてください」ともう一度だけ知らせる。対応表では `lasting` と書く。
 - サブエージェントが待っている間は、本体への入力や本体の終了では待ちを閉じない。
 - 終わった後に遅れて届いたサブエージェントやツールの知らせでは、`running` に戻さない。
 - 作業が続く間は、30 分に 1 回だけ `info` を送り、「不明」と表示されるのを防ぐ。
