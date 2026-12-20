@@ -6,7 +6,7 @@
 //! Permissions are left for the human at the terminal.
 
 use crate::hook::{folder_name, home_dir};
-use crate::talk::{Answer, Choice, Conversation, Entry, Image, Page, Part, Problem, Question, Rules, Sent, shorten};
+use crate::talk::{Answer, Choice, Conversation, Entry, Image, Page, Part, Problem, Question, Rules, Sent, Waiting, shorten};
 use crate::ws::{handshake, read_message, write_frame};
 use serde_json::{Value, json};
 use std::io::{BufReader, Read, Write};
@@ -52,6 +52,9 @@ enum Method {
     TurnStart,
     TurnSteer,
     TurnInterrupt,
+    QueueList,
+    QueueAdd,
+    QueueDelete,
 }
 
 impl Method {
@@ -68,6 +71,9 @@ impl Method {
             Method::TurnStart => "turn/start",
             Method::TurnSteer => "turn/steer",
             Method::TurnInterrupt => "turn/interrupt",
+            Method::QueueList => "thread/queue/list",
+            Method::QueueAdd => "thread/queue/add",
+            Method::QueueDelete => "thread/queue/delete",
         }
     }
 }
@@ -224,7 +230,7 @@ impl Codex {
     /// The most recently used first.
     pub fn conversations(&mut self, cursor: Option<&str>, home: &str) -> Result<Page<Conversation>, Problem> {
         let r = self.call(Method::ThreadList, json!({"limit": CONVERSATIONS, "sortKey": "updated_at", "cursor": cursor}))?;
-        Ok(Page { items: list(&r)?.iter().map(|t| conversation(t, home)).collect(), next: next(&r), conversation: None })
+        Ok(Page { items: list(&r)?.iter().map(|t| conversation(t, home)).collect(), next: next(&r), conversation: None, waiting: Vec::new() })
     }
 
     /// One page, oldest first. `next` leads to the page before it. The newest page also says how the
@@ -232,20 +238,23 @@ impl Codex {
     pub fn history(&mut self, id: &str, cursor: Option<&str>, since: Option<&str>, home: &str) -> Result<Page<Entry>, Problem> {
         plain(id)?;
         // Asked first: "idle" must not arrive together with entries from before the end.
-        let conversation = match cursor {
-            Some(_) => None,
-            None => {
-                let r = self.call(Method::ThreadRead, json!({"threadId": id, "includeTurns": false}))?;
-                Some(conversation(&r["thread"], home))
+        let (mut conversation, mut waiting) = (None, Vec::new());
+        if cursor.is_none() {
+            let r = self.call(Method::ThreadRead, json!({"threadId": id, "includeTurns": false}))?;
+            let mut now = self::conversation(&r["thread"], home);
+            if let Some(w) = self.waiting(id)? {
+                waiting = w;
+                now.can_queue = now.state == "closed" && r["thread"]["canAcceptDirectInput"] != false;
             }
-        };
+            conversation = Some(now);
+        }
         let ask = json!({"threadId": id, "limit": ENTRIES, "sortDirection": "desc", "cursor": cursor});
         let r = self.call(Method::ItemsList, ask)?;
         let mut items: Vec<Entry> = list(&r)?.iter().rev().filter_map(entry).collect();
         if let Some(i) = items.iter().position(|e| Some(e.id.as_str()) == since) {
             items.drain(..i);
         }
-        Ok(Page { items, next: next(&r), conversation })
+        Ok(Page { items, next: next(&r), conversation, waiting })
     }
 
     /// Picture number `n` of one entry. Only what the record of Codex names can be reached.
@@ -298,6 +307,57 @@ impl Codex {
         };
         go()?;
         self.once(method, ask)
+    }
+
+    /// What waits for its turn. None if this version of Codex has no such thing.
+    fn waiting(&mut self, id: &str) -> Result<Option<Vec<Waiting>>, Problem> {
+        let r = match self.call(Method::QueueList, json!({"threadId": id})) {
+            Err(Problem::Offline(why)) => return Err(Problem::Offline(why)),
+            Err(_) => return Ok(None),
+            Ok(r) => r,
+        };
+        let said = |w: &Value| {
+            let all = w["input"].as_array().into_iter().flatten();
+            all.map(|c| c["text"].as_str().unwrap_or("（文章以外）")).collect::<Vec<_>>().join("\n")
+        };
+        Ok(r["data"].as_array().map(|all| all.iter().map(|w| Waiting {
+            id: text(&w["id"]),
+            text: shorten(&said(w), MAX_DETAIL).0,
+            web: w["clientUserMessageId"].as_str().is_some_and(|c| c.starts_with(OURS)),
+        }).collect()))
+    }
+
+    /// Leaves a text for the app that has the conversation open, like the desktop app with its own
+    /// server. Codex takes it up after the work in progress, or when the conversation is opened.
+    pub fn queue(&mut self, seen: &Seen, text: &str, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        sendable(text)?;
+        let state = self.at_turn(seen)?;
+        if state.state != "closed" {
+            return Err(Problem::Refused("この会話は、その機器で開かれました。続きを読んでから送り直してください".to_string()));
+        }
+        if self.waiting(seen.conversation)?.is_none() {
+            return Err(closed());
+        }
+        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+        go()?;
+        self.once(Method::QueueAdd, json!({"threadId": seen.conversation, "input": input, "clientUserMessageId": format!("{OURS}{key}")}))
+    }
+
+    /// Takes back a message that was sent from elsewhere and still waits.
+    pub fn unqueue(&mut self, id: &str, item: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        let over = || Problem::Refused("この文章は、もう順番待ちにありません。会話に出ているか確かめてください".to_string());
+        plain(id)?;
+        plain(item)?;
+        if !self.waiting(id)?.is_some_and(|all| all.iter().any(|w| w.id == item && w.web)) {
+            return Err(over());
+        }
+        go()?;
+        match self.call(Method::QueueDelete, json!({"threadId": id, "queuedSubmissionId": item})) {
+            Ok(r) if r["deleted"] == true => Ok(Sent { outcome: "submitted", why: String::new() }),
+            Ok(_) => Err(over()),
+            Err(Problem::Offline(why)) => Ok(Sent { outcome: "unknown", why: format!("Codex から返事がありません（{why}）") }),
+            Err(other) => Err(other),
+        }
     }
 
     /// Ends the work that the sender saw. An open permission prompt ends with it, unanswered.
@@ -403,12 +463,14 @@ impl Codex {
 
     /// The conversation must be open on this machine and still at the turn that the sender saw.
     fn check(&mut self, seen: &Seen) -> Result<Conversation, Problem> {
+        let state = self.at_turn(seen)?;
+        if state.state == "closed" { Err(closed()) } else { Ok(state) }
+    }
+
+    fn at_turn(&mut self, seen: &Seen) -> Result<Conversation, Problem> {
         plain(seen.conversation)?;
         plain(seen.turn)?;
         let state = self.state(seen.conversation)?;
-        if state.state == "closed" {
-            return Err(closed());
-        }
         let ask = json!({"threadId": seen.conversation, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"});
         let r = self.call(Method::TurnsList, ask)?;
         if list(&r)?.first().is_none_or(|t| t["id"] != seen.turn) {
@@ -427,7 +489,7 @@ impl Codex {
     }
 }
 
-fn sendable(text: &str) -> Result<(), Problem> {
+pub fn sendable(text: &str) -> Result<(), Problem> {
     let odd = |c: char| c.is_control() && c != '\n' && c != '\t';
     if text.trim().is_empty() || text.len() > MAX_MESSAGE || text.contains(odd) {
         return Err(Problem::Refused("文章が空か、長すぎるか、使えない文字が入っています".to_string()));
@@ -550,7 +612,7 @@ fn rules(r: &Value) -> Rules {
     }
 }
 
-fn plain(id: &str) -> Result<(), Problem> {
+pub fn plain(id: &str) -> Result<(), Problem> {
     if (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Ok(());
     }
@@ -674,6 +736,7 @@ fn conversation(t: &Value, home: &str) -> Conversation {
         state,
         question: status["activeFlags"].as_array().is_some_and(|f| f.iter().any(|f| f == "waitingOnUserInput")),
         can_reply: matches!(state, "idle" | "active") && t["canAcceptDirectInput"] != false,
+        can_queue: false, // only known after asking
         updated_at: t["updatedAt"].as_i64().unwrap_or_default(),
     }
 }

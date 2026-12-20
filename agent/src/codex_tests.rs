@@ -209,7 +209,7 @@ fn the_newest_page_tells_the_state_and_can_start_where_the_reader_is() {
         h.items.iter().map(|e| e.id.clone()).collect::<Vec<_>>().join(" ")
     };
     assert_eq!((ids(None), ids(Some("i2")), ids(Some("gone"))), ("i1 i2 i3".to_string(), "i2 i3".to_string(), "i1 i2 i3".to_string()));
-    assert_eq!(methods(&seen)[2..4], ["thread/read", "thread/items/list"], "the state is asked first");
+    assert_eq!(methods(&seen)[2..4], ["thread/read", "thread/queue/list"], "the state is asked first");
 }
 
 #[test]
@@ -584,4 +584,69 @@ fn answers_read_like_answers() {
         let e = entry(&answered(plain)).unwrap();
         assert!(e.text == plain && !e.asks, "{plain}");
     }
+}
+
+/// A conversation that another server of Codex may have open. Two messages wait, one of them ours.
+fn elsewhere(status: Value, known: bool, deleted: bool) -> (Codex, Seen) {
+    serve(move |m| match m["method"].as_str() {
+        Some("thread/read") => reply(m, json!({"thread": {"id": "c1", "status": status, "canAcceptDirectInput": m["params"]["threadId"] != "sub"}})),
+        Some("thread/turns/list") => reply(m, json!({"data": [{"id": "t2"}]})),
+        Some("thread/queue/list") if !known => vec![json!({"id": m["id"], "error": {"code": -32600, "message": "unknown variant `thread/queue/list`"}})],
+        Some("thread/queue/list") => reply(m, json!({"data": [
+            {"id": "q1", "clientUserMessageId": "web-A1", "input": [{"type": "text", "text": "次はこれ"}, {"type": "image", "url": "x"}]},
+            {"id": "q2", "clientUserMessageId": "other", "input": [{"type": "text", "text": "端末から"}]},
+        ]})),
+        Some("thread/queue/delete") => reply(m, json!({"deleted": deleted})),
+        _ => reply(m, json!({"data": []})),
+    })
+}
+
+#[test]
+fn what_waits_is_shown_and_tells_whether_more_may_wait() {
+    let gone = || json!({"type": "notLoaded"});
+    let page = |status: Value, known: bool, id: &str| serde_json::to_value(elsewhere(status, known, true).0.history(id, None, None, "/h").unwrap()).unwrap();
+    let p = page(gone(), true, "c1");
+    assert_eq!(p["waiting"], json!([{"id": "q1", "text": "次はこれ\n（文章以外）", "web": true}, {"id": "q2", "text": "端末から", "web": false}]));
+    assert_eq!((&p["conversation"]["can_queue"], &p["conversation"]["can_reply"]), (&json!(true), &json!(false)));
+    assert!(page(json!({"type": "idle"}), true, "c1")["conversation"]["can_queue"].is_null(), "open here: answered directly");
+    assert!(page(gone(), true, "sub")["conversation"]["can_queue"].is_null(), "takes no words of a human");
+    let old = page(gone(), false, "c1");
+    assert!(old["conversation"]["can_queue"].is_null() && old["waiting"].is_null(), "an old Codex can still be read: {old}");
+}
+
+#[test]
+fn a_message_waits_only_where_it_cannot_be_sent() {
+    let gone = || json!({"type": "notLoaded"});
+    let (mut c, seen) = elsewhere(gone(), true, true);
+    let sent = c.queue(&at("t2", false), "返信\n2行目", "M1", &|| Ok(())).unwrap();
+    assert_eq!(sent.outcome, "submitted");
+    assert_eq!(seen.lock().unwrap().last().unwrap()["params"], json!({"threadId": "a", "clientUserMessageId": "web-M1",
+        "input": [{"type": "text", "text": "返信\n2行目", "text_elements": []}]}));
+    for (what, status, known, turn, text, go) in [
+        ("open here", json!({"type": "idle"}), true, "t2", "x", true),
+        ("another turn", gone(), true, "t1", "x", true),
+        ("an old Codex", gone(), false, "t2", "x", true),
+        ("nothing to say", gone(), true, "t2", " ", true),
+        ("too late", gone(), true, "t2", "x", false),
+    ] {
+        let (mut c, seen) = elsewhere(status, known, true);
+        let r = c.queue(&at(turn, false), text, "M1", &|| if go { Ok(()) } else { Err(closed()) });
+        assert!(matches!(r, Err(Problem::Refused(_))), "{what}: {r:?}");
+        assert!(!methods(&seen).contains(&"thread/queue/add".to_string()), "{what}");
+    }
+}
+
+#[test]
+fn only_our_own_message_is_taken_back() {
+    let gone = || json!({"type": "notLoaded"});
+    let (mut c, seen) = elsewhere(gone(), true, true);
+    assert_eq!(c.unqueue("c1", "q1", &|| Ok(())).unwrap().outcome, "submitted");
+    assert_eq!(seen.lock().unwrap().last().unwrap()["params"], json!({"threadId": "c1", "queuedSubmissionId": "q1"}));
+    for item in ["q2", "q3", "../q1"] {
+        let (mut c, seen) = elsewhere(gone(), true, true);
+        assert!(matches!(c.unqueue("c1", item, &|| Ok(())), Err(Problem::Refused(_))), "{item}");
+        assert!(!methods(&seen).contains(&"thread/queue/delete".to_string()), "{item}");
+    }
+    let (mut c, _) = elsewhere(gone(), true, false);
+    assert!(matches!(c.unqueue("c1", "q1", &|| Ok(())), Err(Problem::Refused(_))), "it began in between");
 }

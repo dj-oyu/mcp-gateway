@@ -24,7 +24,7 @@ var (
 // request is what a machine is asked to do. The machine decides by itself whether it does it.
 type request struct {
 	ID     string `json:"id"`
-	Op     string `json:"op"` // "conversations" | "history" | "image" | "rules" | "question" | "send" | "stop" | "answer"
+	Op     string `json:"op"` // "conversations" | "history" | "image" | "rules" | "question" | "send" | "stop" | "answer" | "queue" | "unqueue"
 	Client string `json:"client"`
 	Conv   string `json:"conversation,omitempty"`
 	Cursor string `json:"cursor,omitempty"`

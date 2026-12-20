@@ -227,14 +227,14 @@ impl Outbox {
 
 /// The standard library has no random API. SipHash with a key from the operating system's
 /// generator is unpredictable to anyone who does not know the key.
-fn random_hex(bytes: usize) -> String {
+pub fn random_hex(bytes: usize) -> String {
     let key = RandomState::new();
     let mut out: String = (0..bytes.div_ceil(8)).map(|i| format!("{:016x}", key.hash_one(i))).collect();
     out.truncate(bytes * 2);
     out
 }
 
-fn same_secret(a: &str, b: &str) -> bool {
+pub fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 

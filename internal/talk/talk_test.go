@@ -126,6 +126,32 @@ func (w *world) join(name string) string {
 	return text(got["key"])
 }
 
+// A page that stays open compares the version in its own address with the one in every answer.
+func TestThePageCanTellThatItIsOld(t *testing.T) {
+	w := newWorld(t)
+	get := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Host = w.s.host
+		for k, v := range w.head {
+			r.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		w.web.ServeHTTP(rec, r)
+		return rec
+	}
+	index := get("/settings").Body.String()
+	for _, file := range []string{"/app.js", "/markdown.js", "/app.css"} {
+		if !strings.Contains(index, `"`+file+"?v="+uiVersion+`"`) {
+			t.Error(file, "is loaded without its version")
+		}
+	}
+	for path, want := range map[string]int{"/app.js?v=old": 200, "/api/me": 401} {
+		if rec := get(path); rec.Code != want || rec.Header().Get("Talk-Version") != uiVersion || len(uiVersion) != 12 {
+			t.Error(path, rec.Code, rec.Header())
+		}
+	}
+}
+
 func TestOnlyTheUsersOwnDevicesGetIn(t *testing.T) {
 	w := newWorld(t)
 	for _, path := range []string{"/", "/app.js", "/app.css"} {

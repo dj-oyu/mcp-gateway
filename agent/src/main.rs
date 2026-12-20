@@ -1,4 +1,5 @@
 mod agent;
+mod antigravity;
 mod apps;
 mod attention;
 mod codex;
@@ -25,6 +26,9 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "hooks") {
         std::process::exit(apps::run(&args[1..]));
+    }
+    if args.first().is_some_and(|a| a == "antigravity") {
+        std::process::exit(antigravity::run(&args[1..]));
     }
     if args.first().is_some_and(|a| a == "talk") {
         std::process::exit(talk::run(&args[1..]));

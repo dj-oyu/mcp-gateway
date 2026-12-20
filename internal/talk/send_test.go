@@ -137,8 +137,9 @@ func TestSendingNeedsAFreshPasskeyAndAProperMessage(t *testing.T) {
 	w.later(verifyWindow + time.Second)
 	w.online(key)
 	w.must(428, "POST", sendPath, message(1, "a"))
-	w.must(428, "POST", "/api/nodes/pyramid/codex/c-1/stop", message(1, ""))
-	w.must(428, "POST", "/api/nodes/pyramid/codex/c-1/answer", message(1, ""))
+	for op := range sendOps {
+		w.must(428, "POST", "/api/nodes/pyramid/codex/c-1/"+op, message(1, ""))
+	}
 	w.must(404, "GET", "/api/sends/"+text(message(1, "")["id"]), nil) // none of them left a trace
 	w.must(200, "POST", "/api/login/finish", w.touch(d, "confirm"))
 	sent := w.post(sendPath, message(1, "a"))
@@ -360,4 +361,52 @@ func TestAnAnswerTravelsLikeAMessage(t *testing.T) {
 	if a := <-read; q.out["op"] != "question" || a.st != 200 || a.out["id"] != "q-1" {
 		t.Error(q.out, a)
 	}
+}
+
+func TestAMessageMayWaitAndBeTakenBack(t *testing.T) {
+	w, _, key := sender(t)
+	const at = "/api/nodes/pyramid/codex/c-1/"
+	settled := func(op string, body map[string]any, want map[string]any) {
+		t.Helper()
+		sent := w.post(at+op, body)
+		q := <-w.poll(key)
+		for k, v := range want {
+			if q.out[k] != v {
+				t.Errorf("%s %s: %v", op, k, q.out[k])
+			}
+		}
+		w.answer(key, q.out["id"], submitted)
+		if a := <-sent; a.st != 200 || a.out["state"] != "submitted" || a.out["op"] != op {
+			t.Error(op, a)
+		}
+	}
+	settled("queue", message(1, "後でこれも"), map[string]any{"op": "queue", "turn": "t-1", "text": "後でこれも", "item": nil})
+	back := message(2, "")
+	back["waiting"] = "q-1"
+	settled("unqueue", back, map[string]any{"op": "unqueue", "item": "q-1", "text": nil})
+
+	with := func(n int, text, k string, v any) map[string]any {
+		m := message(n, text)
+		if k != "" {
+			m[k] = v
+		}
+		return m
+	}
+	for name, c := range map[string]struct {
+		op   string
+		body map[string]any
+	}{
+		"empty":               {"queue", with(3, " ", "", nil)},
+		"a message with item": {"queue", with(3, "x", "waiting", "q-1")},
+		"nothing to take":     {"unqueue", with(3, "", "", nil)},
+		"bad item":            {"unqueue", with(3, "", "waiting", "../q")},
+		"text on the way":     {"unqueue", with(3, "x", "waiting", "q-1")},
+		"named as a question": {"unqueue", with(3, "", "question", "q-1")},
+		"stop with item":      {"stop", with(3, "", "waiting", "q-1")},
+	} {
+		if st, _ := w.api("POST", at+c.op, c.body); st != 400 {
+			t.Error(name, st)
+		}
+	}
+	w.queued("pyramid", 0)
 }

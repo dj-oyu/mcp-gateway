@@ -1,6 +1,7 @@
 //! The connection to mcp-talk (docs/spec/07-conversation.md §4.2). This machine calls out and opens
 //! no port. It is off until `mcp-node-agent talk enable`, and `talk disable` works without the server.
 
+use crate::antigravity::Antigravity;
 use crate::attention::{tell, write_private};
 use crate::codex::{Codex, Seen};
 use crate::hook::{door_file, home_dir};
@@ -151,6 +152,7 @@ pub fn status() -> String {
 #[derive(Default)]
 struct Apps {
     codex: Option<Codex>,
+    antigravity: Antigravity,
 }
 
 impl Apps {
@@ -183,12 +185,14 @@ impl Apps {
             ("codex", "image") => self.codex(|c| c.image(id, &ask.turn, &ask.item, ask.n)).map(Reply::Image),
             ("codex", "rules") => json(serde_json::to_value(self.codex(|c| c.rules(id))?)),
             ("codex", "question") => json(serde_json::to_value(self.codex(|c| c.question(id))?)),
-            ("codex", "send" | "stop" | "answer") => {
+            ("codex", "send" | "stop" | "answer" | "queue" | "unqueue") => {
                 let seen = Seen { conversation: id, turn: &ask.turn, busy: ask.busy };
                 let go = || last_word(enabled(), received.elapsed(), &link_file().with_file_name("talk-sent.txt"), &ask.id);
                 // Connecting again is fine up to `go`. After it, no error is "offline".
                 let sent = self.codex(|c| match ask.op.as_str() {
                     "stop" => c.stop(&seen, &go),
+                    "queue" => c.queue(&seen, &ask.text, &ask.id, &go),
+                    "unqueue" => c.unqueue(id, &ask.item, &go),
                     "answer" => c.answer(&seen, &ask.item, &ask.answers, &ask.id, &go),
                     _ => c.reply(&seen, &ask.text, &ask.id, &go),
                 })?;
@@ -196,8 +200,20 @@ impl Apps {
                 tell(id, "Web からの返信", match ask.op.as_str() {
                     "stop" => "離れた端末から、Codex の作業を止めました",
                     "answer" => "離れた端末から、Codex の質問に答えました",
+                    "queue" => "離れた端末から、Codex の会話の順番待ちに文章を入れました",
+                    "unqueue" => "離れた端末から、Codex の順番待ちの文章を取り消しました",
                     _ => "離れた端末から、Codex の会話に文章を送りました",
                 });
+                json(serde_json::to_value(sent))
+            }
+            ("antigravity", "conversations") => json(serde_json::to_value(self.antigravity.conversations(cursor)?)),
+            ("antigravity", "history") => json(serde_json::to_value(self.antigravity.history(id, cursor, since)?)),
+            ("antigravity", "question") => Ok(Reply::Json(Value::Null)), // only the screen of the app can answer
+            ("antigravity", "send") => {
+                let seen = Seen { conversation: id, turn: &ask.turn, busy: ask.busy };
+                let go = || last_word(enabled(), received.elapsed(), &link_file().with_file_name("talk-sent.txt"), &ask.id);
+                let sent = self.antigravity.reply(&seen, &ask.text, &go)?;
+                tell(id, "Web からの返信", "離れた端末から、Antigravity の会話に文章を送りました");
                 json(serde_json::to_value(sent))
             }
             _ => Err(Problem::Refused("この機器の node agent では対応していません".to_string())),

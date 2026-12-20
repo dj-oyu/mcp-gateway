@@ -27,11 +27,21 @@ type said struct {
 	Note   string `json:"note,omitempty"`
 }
 
+// sendOps are the things that change a conversation, and what each of them must carry, and nothing else.
+// "queue" leaves a message that waits until the app takes it up, and "unqueue" takes it back.
+var sendOps = map[string]struct{ text, item, answers bool }{
+	"send":    {text: true},
+	"stop":    {},
+	"answer":  {item: true, answers: true},
+	"queue":   {text: true},
+	"unqueue": {item: true},
+}
+
 // A send is one message, one answer, or one request to stop. Its text is never written here: it is in RAM
 // until the machine has it.
 type send struct {
 	ID     string `json:"id"`
-	Op     string `json:"op"` // "send" | "stop" | "answer"
+	Op     string `json:"op"` // one of sendOps
 	Node   string `json:"node"`
 	Client string `json:"client"`
 	Conv   string `json:"conversation"`
@@ -159,16 +169,18 @@ func outcome(a answer) (state, why string, ok bool) {
 	return v.Outcome, v.Why, true
 }
 
-// sendTo serves sending, stopping and answering. The same ID again gets the result of the first.
+// sendTo serves everything in sendOps. The same ID again gets the result of the first.
 func (s *Service) sendTo(op string) handler {
+	must := sendOps[op]
 	return func(w http.ResponseWriter, r *http.Request, v *session) (any, error) {
 		in, err := read[struct {
 			ID   string `json:"id"`
 			Text string `json:"text"`
 			Seen string `json:"seen"`
 			Busy bool   `json:"busy"`
-			// For answers: the question, and one entry for each of its parts.
+			// The question that is answered, with one entry for each of its parts, or the message that waits.
 			Question string `json:"question"`
+			Waiting  string `json:"waiting"`
 			Answers  []said `json:"answers"`
 		}](w, r, 256<<10)
 		if err != nil {
@@ -176,7 +188,7 @@ func (s *Service) sendTo(op string) handler {
 		}
 		node := r.PathValue("node")
 		q := request{ID: in.ID, Op: op, Client: r.PathValue("client"), Conv: r.PathValue("conversation"), Turn: in.Seen, Busy: in.Busy, Text: in.Text,
-			Item: in.Question, Answers: in.Answers}
+			Item: in.Question + in.Waiting, Answers: in.Answers}
 		size := len(q.Text)
 		for _, a := range q.Answers {
 			size += len(a.ID) + len(a.Choice) + len(a.Note)
@@ -184,10 +196,11 @@ func (s *Service) sendTo(op string) handler {
 		switch {
 		case !nameRe.MatchString(node), !nameRe.MatchString(q.Client), !convRe.MatchString(q.Conv):
 			return nil, errUnknown
-		case !sendRe.MatchString(q.ID), !itemRe.MatchString(q.Turn), op != "send" && q.Text != "",
-			(op == "answer") != (q.Item != ""), (op == "answer") != (len(q.Answers) > 0), q.Item != "" && !itemRe.MatchString(q.Item):
+		case !sendRe.MatchString(q.ID), !itemRe.MatchString(q.Turn), !must.text && q.Text != "",
+			in.Question != "" && !must.answers, in.Waiting != "" && must.answers,
+			must.item != (q.Item != ""), must.answers != (len(q.Answers) > 0), q.Item != "" && !itemRe.MatchString(q.Item):
 			return nil, fail(http.StatusBadRequest, "要求の形式が正しくありません")
-		case op == "send" && strings.TrimSpace(q.Text) == "":
+		case must.text && strings.TrimSpace(q.Text) == "":
 			return nil, fail(http.StatusBadRequest, "文章が空です")
 		case size > maxMessage:
 			return nil, fail(http.StatusRequestEntityTooLarge, "文章が長すぎます（32 KiB まで）")

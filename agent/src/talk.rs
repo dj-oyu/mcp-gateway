@@ -25,6 +25,18 @@ pub struct Page<T> {
     /// How the conversation is now. Only with the newest entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<Conversation>,
+    /// Messages that wait for their turn. Only with the newest entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+}
+
+/// A message that the app takes up by itself when the conversation is open there and at rest.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Waiting {
+    pub id: String,
+    pub text: String,
+    /// Sent from another device. Only those can be taken back from there.
+    pub web: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -42,6 +54,9 @@ pub struct Conversation {
     /// "idle" | "active" | "blocked" (waits for a permission or an answer) | "closed"
     pub state: &'static str,
     pub can_reply: bool,
+    /// Not open where it could be answered directly, but a message may wait for its turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_queue: bool,
     /// Blocked by a question, which can be answered from elsewhere. Permissions cannot.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub question: bool,

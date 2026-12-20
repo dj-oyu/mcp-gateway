@@ -16,6 +16,31 @@ function el(tag, props, ...children) {
   return e;
 }
 
+// The server names its version in every answer. A page that stays open goes on with the old one until
+// it is loaded again, which it does by itself when nothing would be lost.
+const version = new URL(document.currentScript.src).searchParams.get('v');
+const update = document.getElementById('update');
+let latest = version, acting = 0;
+
+function unsaved() {
+  const fields = [...document.querySelectorAll('input, textarea')];
+  return acting > 0 || [...drafts.values()].some((t) => t.trim()) || !getSelection().isCollapsed
+    || fields.some((f) => f === document.activeElement || f.value !== f.defaultValue || f.checked !== f.defaultChecked);
+}
+
+// Says whether the page is being loaded again. `moving`: the reader leaves this place anyway.
+function renew(moving) {
+  update.hidden = latest === version;
+  // Once for each version, so that it can never go on and on.
+  if (update.hidden || sessionStorage.getItem('renewed') === latest || unsaved() || !(moving || scrollY < 5 || nearEnd())) return false;
+  sessionStorage.setItem('renewed', latest);
+  location.reload();
+  return true;
+}
+update.lastElementChild.addEventListener('click', () => {
+  if (!unsaved() || confirm('書きかけの文章や選んだ答えは消えます。読み直しますか？')) location.reload();
+});
+
 function say(text) {
   message.textContent = text;
   message.hidden = !text;
@@ -41,6 +66,7 @@ async function request(method, path, body) {
   } catch {
     throw new Failure(0, 'つながりません。Tailscale がオンになっているか確かめてください。');
   }
+  latest = r.headers.get('Talk-Version') || latest;
   if (!r.ok) throw new Failure(r.status, (await r.json().catch(() => ({}))).error || 'エラー ' + r.status);
   return r;
 }
@@ -125,6 +151,7 @@ async function register(code, name) {
 function act(button, f) {
   button.addEventListener('click', async () => {
     button.disabled = true;
+    acting++;
     say('');
     try {
       await f();
@@ -133,6 +160,7 @@ function act(button, f) {
       if (e.status === 401) signIn();
       say(e.message);
     } finally {
+      acting--;
       button.disabled = false;
     }
   });
@@ -164,7 +192,7 @@ function signIn() {
   back.hidden = menu.hidden = true;
   bar('ログイン');
   scrollTo(0, 0);
-  const code = el('input', { autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, placeholder: 'XXXXX-XXXXX' });
+  const code = el('input', { className: 'mono', autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, placeholder: 'XXXXX-XXXXX' });
   const name = el('input', { maxLength: 40, placeholder: 'スマホ' });
   view.replaceChildren(
     el('section', {},
@@ -250,8 +278,8 @@ async function settings() {
       me.sends.length ? el('ul', {}, ...me.sends.map((s) => el('li', {},
         el('div', {},
           el('a', { href: `/c/${s.node}/${s.client}/${s.conversation}`, textContent: `${labelOf(s.node)} の ${apps[s.client] || s.client}` }),
-          `: ${{ stop: '作業を止める', answer: '質問への答え' }[s.op] || s.chars + ' 文字'}`,
-          el('div', { className: 'soft', textContent: `${when(s.at)}／${s.by || '失効した端末'}／${s.op === 'stop' && s.state === 'submitted' ? '止めました' : outcomes[s.state]}` })))))
+          `: ${{ stop: '作業を止める', answer: '質問への答え', unqueue: '順番待ちの取り消し' }[s.op] || s.chars + ' 文字'}`,
+          el('div', { className: 'soft', textContent: `${when(s.at)}／${s.by || '失効した端末'}／${outcomeOf(s)}` })))))
         : el('p', { className: 'soft', textContent: 'まだありません。文章そのものは、ここには残りません。' })),
     el('section', {},
       el('h2', { textContent: '最近の変更' }),
@@ -267,9 +295,12 @@ async function settings() {
 
 // --- Conversations ---
 
-const apps = { codex: 'Codex' };
+// What can be done from here besides reading and writing differs.
+const apps = { codex: { name: 'Codex', stops: true, rules: true, tellsOpen: true }, antigravity: { name: 'Antigravity' } };
 const states = { active: '作業中', blocked: '確認待ち', idle: '入力待ち' };
-const badge = (state) => (states[state] ? el('span', { className: 'badge ' + state, textContent: states[state] }) : null);
+// Without knowing what is open, every old conversation would seem to wait for an answer.
+const stateOf = (c) => (c.state === 'idle' && !apps[c.client]?.tellsOpen ? '' : c.state);
+const badge = (c) => (states[stateOf(c)] ? el('span', { className: 'badge ' + c.state, textContent: states[c.state] }) : null);
 
 function ago(ms) {
   const min = Math.floor((Date.now() - ms) / 60000);
@@ -300,7 +331,7 @@ function keepLooking(look) {
     let wait = 10;
     try {
       wait = await look(() => !stopped);
-      if (stopped) return;
+      if (stopped || renew(false)) return;
       status.textContent = '';
     } catch (e) {
       if (stopped) return;
@@ -337,7 +368,7 @@ function makeList() {
   const note = el('p', { className: 'soft' });
   const groups = [
     ['確認待ち', (c) => c.state === 'blocked'],
-    ['開いている会話', (c) => c.state === 'active' || c.state === 'idle'],
+    ['開いている会話', (c) => ['active', 'idle'].includes(stateOf(c))],
     ['これまでの会話', () => true],
   ].map(([name, has]) => {
     const rows = el('ul', { className: 'talks' });
@@ -346,7 +377,15 @@ function makeList() {
   const [waiting, , past] = groups;
   waiting.section.className = 'waiting';
   const picked = (m) => !only || m.name === only;
-  const nextOf = (m) => (m.online ? (m.older ? m.olderNext : m.next) : null);
+  const nextOf = (from) => (from.older ? from.olderNext : from.next);
+  const unread = (m) => (m.online ? Object.entries(m.from).filter(([, from]) => nextOf(from)) : []);
+  // One app that does not run is no news while another one answers.
+  const sum = (m) => {
+    const all = Object.values(m.from);
+    m.items = all.flatMap((from) => [...from.items, ...(from.older || [])]);
+    m.why = all.every((from) => from.why) ? m.from.codex.why : '';
+    m.read = all.every((from) => from.read);
+  };
 
   // A row is changed only where it differs: a finger may be on it.
   const rowOf = (href, c, place) => {
@@ -356,7 +395,7 @@ function makeList() {
     if (link.same !== same) {
       link.row.firstChild.replaceChildren(
         el('span', { className: 'name', textContent: c.name || '（名前なし）' }),
-        el('span', { className: 'soft' }, badge(c.state),
+        el('span', { className: 'soft' }, badge(c),
           el('span', { className: 'place', textContent: place }), el('span', { textContent: time })));
     }
     Object.assign(link, { same, c });
@@ -388,6 +427,7 @@ function makeList() {
     const m = shown.length === 1 ? shown[0] : null;
     if (m && !m.online) return [`${labelOf(m.name)} は今つながっていません。最後の接続: ${when(m.seen_at)}`];
     if (m?.why) return [`${labelOf(m.name)}: ${m.why}`];
+    if (m?.from.codex.why) return [`${labelOf(m.name)} の Codex: ${m.from.codex.why}`];
     if (any) return [];
     if (shown.some((x) => x.online && !x.read)) return ['読み込み中…'];
     if (shown.every((x) => !x.online)) return ['つながっている機器がありません。'];
@@ -396,7 +436,7 @@ function makeList() {
   const draw = () => {
     const all = [...machines.values()], shown = all.filter(picked), found = new Map();
     for (const m of all) {
-      for (const c of m.online ? [...m.items, ...(m.older || [])] : []) {
+      for (const c of m.online ? m.items : []) {
         const href = `/c/${m.name}/${c.client}/${c.id}`;
         if (!found.has(href)) found.set(href, { node: m.name, ...c });
       }
@@ -407,7 +447,8 @@ function makeList() {
       if (g === waiting) counts.set(c.node, (counts.get(c.node) || 0) + 1); // these are never left out
       else if (only && c.node !== only) continue;
       const named = g === waiting || !only;
-      rows.get(g).push(() => rowOf(href, c, named ? `${labelOf(c.node)}　${c.folder}` : c.folder));
+      const where = c.folder || apps[c.client]?.name || c.client;
+      rows.get(g).push(() => rowOf(href, c, named ? `${labelOf(c.node)}　${where}` : where));
     }
     const rest = opened ? 0 : Math.max(rows.get(past).length - few, 0);
     if (rest) rows.get(past).length = few;
@@ -417,7 +458,7 @@ function makeList() {
     }
     unfold.hidden = !rest;
     unfold.textContent = `ほか ${rest} 件を表示`;
-    more.hidden = !!rest || !shown.some(nextOf);
+    more.hidden = !!rest || !shown.some((m) => unread(m).length);
 
     everything.ariaPressed = String(!only);
     for (const m of all) {
@@ -436,23 +477,27 @@ function makeList() {
   });
   past.section.append(unfold);
   const more = act(el('button', { className: 'quiet wide', textContent: 'さらに前の会話', hidden: true }), async () => {
-    await Promise.all([...machines.values()].filter((m) => picked(m) && nextOf(m)).map(async (m) => {
-      const r = await call('GET', `/api/nodes/${m.name}/codex?next=${encodeURIComponent(nextOf(m))}`);
-      m.older = [...(m.older || []), ...r.items];
-      m.olderNext = r.next;
+    await Promise.all([...machines.values()].filter(picked).flatMap((m) => unread(m).map(async ([client, from]) => {
+      const r = await call('GET', `/api/nodes/${m.name}/${client}?next=${encodeURIComponent(nextOf(from))}`);
+      from.older = [...(from.older || []), ...r.items];
+      from.olderNext = r.next;
+      sum(m);
       draw();
-    }));
+    })));
   });
-  // Each machine is drawn when it answers, and asked again only after that.
-  const read = (m) => {
-    m.reading ||= call('GET', `/api/nodes/${m.name}/codex`).then((r) => {
-      Object.assign(m, { items: r.items, next: r.next, why: '', read: true });
+  // Each app of a machine is drawn when it answers, and asked again only after that.
+  const read = (m) => Promise.all(Object.entries(m.from).map(([client, from]) => {
+    from.reading ||= call('GET', `/api/nodes/${m.name}/${client}`).then((r) => {
+      Object.assign(from, { items: r.items, next: r.next, why: '', read: true });
     }, (e) => {
       if (e.status === 401 || e.status === 0) throw e;
-      Object.assign(m, { items: [], next: null, why: e.message, read: true });
-    }).then(draw).finally(() => { m.reading = null; });
-    return m.reading;
-  };
+      Object.assign(from, { items: [], next: null, why: e.message, read: true });
+    }).then(() => {
+      sum(m);
+      draw();
+    }).finally(() => { from.reading = null; });
+    return from.reading;
+  }));
   const look = async (current) => {
     const me = await call('GET', '/api/me');
     learn(me);
@@ -460,7 +505,8 @@ function makeList() {
     const before = new Map(machines);
     machines.clear();
     for (const n of me.nodes) {
-      machines.set(n.name, Object.assign(before.get(n.name) || { items: [], chip: chip(n.name) }, n));
+      machines.set(n.name, Object.assign(before.get(n.name)
+        || { items: [], chip: chip(n.name), from: Object.fromEntries(Object.keys(apps).map((client) => [client, { items: [] }])) }, n));
     }
     if (!machines.has(only)) only = '';
     draw();
@@ -485,8 +531,33 @@ async function list() {
   await keepLooking(h.look);
 }
 
-const nearEnd = (px = 80) => innerHeight + scrollY > document.documentElement.scrollHeight - px;
-const toEnd = () => scrollTo(0, document.documentElement.scrollHeight);
+// The end is that of the conversation, and what can be seen of the page is less while a keyboard is
+// open: a phone would scroll on, past everything that was said.
+const endOfPage = () => view.offsetTop + view.offsetHeight + dock.offsetHeight;
+const seenHeight = () => (window.visualViewport ? visualViewport.height * visualViewport.scale : innerHeight);
+const dock = document.getElementById('dock');
+const nearEnd = (px = 80) => scrollY + seenHeight() > endOfPage() - px;
+const toEnd = () => {
+  scrollTo(0, Math.max(0, endOfPage() - seenHeight()));
+  end = scrollY;
+};
+
+// The page moves by itself only for a moment after a conversation was opened or a message was sent,
+// and never again once it was touched. Whatever arrives later is announced by a button.
+let touched = 0, followUntil = 0, end = 0;
+const follow = (ms) => {
+  followUntil = performance.now() + ms;
+  end = 0;
+};
+// It may also be moved without a touch that we hear of, such as a tap on the status bar. A page that
+// became a little shorter moves it by less.
+const following = () => performance.now() < followUntil && scrollY > end - 100;
+for (const kind of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+  addEventListener(kind, () => {
+    touched = performance.now();
+    followUntil = 0;
+  }, { passive: true, capture: true });
+}
 
 // Pictures are read one after another, and only when they come into view.
 let pictures = Promise.resolve();
@@ -505,9 +576,9 @@ const inView = new IntersectionObserver((seen) => {
         await img.decode().catch(() => {}); // its size is known from here on
         if (!target.isConnected) return;
         // What is being read must not move when a picture above it gets its size.
-        const end = nearEnd(), old = target.getBoundingClientRect();
+        const old = target.getBoundingClientRect();
         target.replaceChildren(img);
-        if (end) toEnd();
+        if (following()) toEnd();
         else if (old.bottom <= header.offsetHeight) scrollBy(0, target.offsetHeight - old.height);
       } catch (e) {
         target.textContent = '画像を表示できません: ' + e.message;
@@ -558,6 +629,8 @@ const outcomes = {
   cancelled: 'ログアウトなどがあったため、送りませんでした',
   unknown: '送れたか分かりません。会話に出ているか確かめてください',
 };
+const done = { stop: '止めました', queue: '順番待ちに入れました', unqueue: '取り消しました' };
+const outcomeOf = (s) => (s.state === 'submitted' && done[s.op]) || outcomes[s.state];
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 function rulesOf(r) {
@@ -662,7 +735,7 @@ function questionBox(path, { submit, tell }, now) {
 }
 
 // The box below a conversation. `now` tells what is on the screen: what is sent belongs to that.
-function replyBox(path, now) {
+function replyBox(path, app, now) {
   const here = location.pathname;
   const box = el('textarea', { rows: 1, placeholder: '返信を書く', value: drafts.get(here) || '' });
   box.setAttribute('aria-label', '返信');
@@ -688,7 +761,7 @@ function replyBox(path, now) {
       told.textContent = e.status ? '' : '送れたか、まだ分かりません。もう一度押すと、二重に送らずに確かめます。';
       throw e;
     }
-    told.textContent = op === 'stop' && r.state === 'submitted' ? '止めました' : outcomes[r.state];
+    told.textContent = outcomeOf(r);
     if (r.why) told.textContent += `（${r.why}）`;
     lookNow();
     return r.state;
@@ -703,13 +776,18 @@ function replyBox(path, now) {
       return;
     }
     // The same text after a failure is the same message, so that it cannot arrive twice.
-    if (pending?.text !== text) pending = { id: newId(), text, seen: turn, busy: state === 'active' };
-    const result = await submit('send', pending);
+    if (pending?.body.text !== text) {
+      pending = { op: state === 'closed' ? 'queue' : 'send', body: { id: newId(), text, seen: turn, busy: state === 'active' } };
+    }
+    const pressed = performance.now();
+    const result = await submit(pending.op, pending.body);
     pending = null;
     if (result !== 'submitted') return;
     drafts.delete(here);
     box.value = '';
     fit();
+    if (touched > pressed) return;
+    follow(8000); // until it is in the conversation
     toEnd();
   });
   let stopping = null;
@@ -731,13 +809,19 @@ function replyBox(path, now) {
   reply.replaceChildren(told, rules, el('div', { className: 'write' }, box, send), stop);
 
   const show = (c, turn) => {
-    const writes = c.can_reply && !!turn && ['idle', 'active'].includes(c.state), works = c.state === 'active' || c.state === 'blocked';
+    const writes = !!turn && (c.can_queue || c.can_reply && ['idle', 'active'].includes(c.state)), works = !!app.stops && (c.state === 'active' || c.state === 'blocked');
     const first = reply.hidden;
     reply.hidden = !writes && !works;
     box.parentNode.hidden = rules.hidden = !writes;
     stop.hidden = !works;
     send.textContent = c.state === 'active' ? '追加' : '送る';
     if (first && !reply.hidden) fit();
+    if (c.can_queue || !app.rules) {
+      rules.textContent = 'AI に許可されていることは、ここからは分かりません。その会話の設定のまま動きます。';
+      rules.classList.add('warn');
+      rulesFor = '';
+      return;
+    }
     if (!writes || rulesFor === turn) return;
     rulesFor = turn;
     call('GET', path + '/rules').then((r) => {
@@ -752,14 +836,43 @@ function replyBox(path, now) {
   return { show, submit, tell: (text) => { told.textContent = text; } };
 }
 
+// The messages that wait for their turn. What was sent from here can be taken back.
+function waitingBox({ submit }, now) {
+  const box = el('section', { className: 'asks queue', hidden: true });
+  const rows = new Map();
+  const row = (w) => {
+    const known = rows.get(w.id);
+    if (known) return known;
+    let body = null;
+    const back = w.web && act(el('button', { type: 'button', className: 'quiet', textContent: '取り消す' }), async () => {
+      body ||= { id: newId(), seen: now().turn, waiting: w.id };
+      await submit('unqueue', body);
+      body = null;
+    });
+    const r = el('div', { className: 'queued' }, el('div', { className: 'plain text', textContent: w.text }), ...(back ? [back] : []));
+    rows.set(w.id, r);
+    return r;
+  };
+  const list = el('div');
+  box.append(el('p', { textContent: '順番待ち（まだ始まっていません）' }), list,
+    el('p', { className: 'soft', textContent: 'この会話を開いているアプリがあれば、今の作業が終わってから数秒から十数秒で始まります。なければ、次に開いたときに始まります。' }));
+  return { box, show: (waiting) => {
+    box.hidden = !waiting.length;
+    sync(list, waiting.map(row));
+  } };
+}
+
 async function conversation(node, client, id) {
+  const app = apps[client] || { name: client };
   const path = `/api/nodes/${node}/${client}/${id}`;
   const entries = el('div', { className: 'entries' });
-  const asks = el('p', { className: 'asks', hidden: true, textContent: '実行の許可を待っています。その機器の画面で答えてください。ここからは、作業を止めることだけできます。' });
-  const closed = el('p', { className: 'soft notice', hidden: true, textContent: 'その機器で開かれていない会話です。読むことだけできます。' });
+  const asks = el('p', { className: 'asks', hidden: true, textContent: app.stops
+    ? '実行の許可を待っています。その機器の画面で答えてください。ここからは、作業を止めることだけできます。'
+    : 'あなたの答えを待っています。その機器の画面で答えてください。' });
+  const closed = el('p', { className: 'soft notice', hidden: true, });
   let items = [], next = null, drawn = false, grown = false, state = '', called = null;
-  const name = (c) => bar(c.name || '（名前なし）', badge(c.state),
-    el('span', { className: 'place', textContent: `${labelOf(node)}　${apps[client] || client}　${c.folder}` }));
+  const name = (c) => bar(c.name || '（名前なし）', badge(c),
+    el('span', { className: 'place', textContent: `${labelOf(node)}　${[app.name, c.folder].filter(Boolean).join('　')}` }));
   const known = home?.links.get(location.pathname)?.c;
   if (known) name(known);
   else bar('会話', labelOf(node));
@@ -810,14 +923,15 @@ async function conversation(node, client, id) {
     draw();
     scrollTo(0, document.documentElement.scrollHeight - below);
   });
-  const below = replyBox(path, () => ({ turn: items.at(-1)?.turn, state, unread: grown && !nearEnd() }));
+  const below = replyBox(path, app, () => ({ turn: items.at(-1)?.turn, state, unread: grown && !nearEnd() }));
   const question = questionBox(path, below, () => ({ state }));
-  view.replaceChildren(more, entries, asks, question.box, closed);
+  const queue = waitingBox(below, () => ({ turn: items.at(-1)?.turn }));
+  view.replaceChildren(more, entries, asks, question.box, queue.box, closed);
   scrollTo(0, 0);
 
   scrolled = () => {
     if (nearEnd()) grown = false;
-    newest.hidden = nearEnd(300);
+    newest.hidden = !grown && nearEnd(300);
     const text = grown ? '↓ 新しい続き' : '↓ 最新へ';
     if (newest.textContent !== text) newest.textContent = text;
   };
@@ -828,7 +942,8 @@ async function conversation(node, client, id) {
     const since = items.find((e) => e.turn === turn && running(e)) || items.at(-1);
     const r = await call('GET', path + (since ? '?since=' + encodeURIComponent(since.id) : ''));
     if (!current()) return 0;
-    const atEnd = !drawn || nearEnd(), last = items.at(-1)?.id;
+    const waits = () => !asks.hidden || !question.box.hidden;
+    const last = items.at(-1)?.id, waited = waits();
     const from = since && r.items[0]?.id === since.id ? items.indexOf(since) : -1;
     if (from < 0) next = r.next; // first time, or too much happened in between
     items = [...items.slice(0, Math.max(from, 0)), ...r.items];
@@ -837,17 +952,23 @@ async function conversation(node, client, id) {
     state = c.state;
     asks.hidden = state !== 'blocked' || !!c.question;
     closed.hidden = state !== 'closed';
+    const note = c.can_queue ? 'デスクトップアプリなどで開いている会話か、閉じた会話です。送った文章は、順番待ちに入ります。'
+      : 'その機器で開かれていない会話です。読むことだけできます。';
+    if (closed.textContent !== note) closed.textContent = note;
+    queue.show(r.waiting || []);
     draw();
     below.show(c, items.at(-1)?.turn);
-    drawn = true;
-    if (atEnd) toEnd();
+    if (!drawn) follow(3000); // the box below and the pictures still get their size
     else if (items.at(-1)?.id !== last) grown = true;
+    drawn = true;
+    if (following()) toEnd();
     scrolled();
     await question.show(c, items); // may take a while
     if (!current()) return 0;
-    if (atEnd) toEnd();
+    if (waits() && !waited) grown = true;
+    if (following()) toEnd();
     scrolled();
-    return c.state === 'active' ? 3 : 10;
+    return c.state === 'active' || r.waiting ? 3 : 10;
   });
 }
 
@@ -894,6 +1015,7 @@ async function show() {
 }
 
 function move() {
+  if (renew(true)) return;
   show();
   title.focus({ preventScroll: true }); // for screen readers: a new screen begins here
 }
@@ -919,15 +1041,14 @@ newest.addEventListener('click', () => {
   last.focus({ preventScroll: true });
 });
 reply.addEventListener('submit', (ev) => ev.preventDefault());
-// Whoever reads the end stays there when the reply box grows over it.
-let replyHeight = 0;
 new ResizeObserver(() => {
-  const grew = reply.offsetHeight - replyHeight;
-  replyHeight = reply.offsetHeight;
-  if (grew > 0 && nearEnd(80 + grew)) toEnd();
+  if (following()) toEnd();
 }).observe(reply);
 addEventListener('popstate', move);
-addEventListener('scroll', () => scrolled(), { passive: true });
+addEventListener('scroll', () => {
+  if (!following()) followUntil = 0;
+  scrolled();
+}, { passive: true });
 addEventListener('resize', () => scrolled());
 history.scrollRestoration = 'manual';
 

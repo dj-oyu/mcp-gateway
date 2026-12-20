@@ -1,8 +1,11 @@
 package talk
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +22,23 @@ import (
 
 //go:embed ui
 var ui embed.FS
+
+// uiVersion names the page as a whole. A page that stays open learns from it that it is out of date.
+var uiVersion = func() string {
+	h := sha256.New()
+	for _, name := range []string{"index.html", "app.js", "markdown.js", "app.css"} {
+		h.Write(uiFile(name))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:6])
+}()
+
+func uiFile(name string) []byte {
+	body, err := ui.ReadFile("ui/" + name)
+	if err != nil {
+		panic(err) // embedded at build time
+	}
+	return body
+}
 
 const (
 	maxAnswer = 16 << 20
@@ -123,6 +143,7 @@ func (s *Service) guard(next http.Handler) http.Handler {
 			reply(w, nil, fail(http.StatusForbidden, s.cfg.Origin+" を開いてください"))
 			return
 		}
+		h.Set("Talk-Version", uiVersion)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -151,9 +172,9 @@ func (s *Service) confirmed(f handler) http.HandlerFunc {
 }
 
 func page(name string) http.HandlerFunc {
-	body, err := ui.ReadFile("ui/" + name)
-	if err != nil {
-		panic(err) // embedded at build time
+	body := uiFile(name)
+	if name == "index.html" {
+		body = bytes.ReplaceAll(body, []byte("?v="), []byte("?v="+uiVersion))
 	}
 	kind := map[string]string{".html": "text/html", ".js": "text/javascript", ".css": "text/css"}[path.Ext(name)]
 	return func(w http.ResponseWriter, _ *http.Request) {
@@ -244,9 +265,9 @@ func (s *Service) Handler() http.Handler {
 			return s.ask(r, q)
 		}))
 	}
-	mux.HandleFunc("POST /api/nodes/{node}/{client}/{conversation}/send", s.confirmed(s.sendTo("send")))
-	mux.HandleFunc("POST /api/nodes/{node}/{client}/{conversation}/stop", s.confirmed(s.sendTo("stop")))
-	mux.HandleFunc("POST /api/nodes/{node}/{client}/{conversation}/answer", s.confirmed(s.sendTo("answer")))
+	for op := range sendOps {
+		mux.HandleFunc("POST /api/nodes/{node}/{client}/{conversation}/"+op, s.confirmed(s.sendTo(op)))
+	}
 	mux.HandleFunc("GET /api/sends/{id}", s.signedIn(func(_ http.ResponseWriter, r *http.Request, _ *session) (any, error) {
 		return s.store.send(r.PathValue("id"))
 	}))
