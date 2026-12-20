@@ -165,6 +165,7 @@ func main() {
 		Attention:        attn,
 		Setup:            setupSvc,
 		AttentionStale:   cfg.AttentionStale,
+		TalkURL:          cfg.TalkURL,
 		PhoneEnabled:     cfg.NtfyTopicUrgent != "",
 	})
 	oauthSrv.SetUICallback(uiSrv.HandleCallback)

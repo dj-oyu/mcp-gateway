@@ -161,7 +161,7 @@ fn fill(template: &str, input: &Value) -> String {
     out + rest
 }
 
-fn folder_name(path: &str, home: &str) -> String {
+pub fn folder_name(path: &str, home: &str) -> String {
     let trim = |s: &str| s.trim_end_matches(['/', '\\']).to_string();
     let path = trim(path);
     if !path.is_empty() && path.eq_ignore_ascii_case(&trim(home)) {

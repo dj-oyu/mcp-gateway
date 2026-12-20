@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs mcp-node-agent for the current user and connects the AI apps of this machine to the
-# gateway. No root. Run it again at any time to update or to add an app installed later.
+# gateway. No root, except to install tmux where it is missing. Run it again at any time to update or to add an app installed later.
 #   sh install-mcp-node-agent.sh              install or update
 #   sh install-mcp-node-agent.sh --uninstall  remove everything it made
 set -eu
@@ -9,6 +9,21 @@ CODE='@CODE@'
 NAME='@NAME@'
 
 die() { echo "中止しました: $*" >&2; exit 1; }
+
+# Replies reach apps in a terminal through tmux (docs/spec/07-conversation.md). Everything else works without it.
+ensure_tmux() {
+  if command -v tmux >/dev/null; then return; fi
+  if command -v apt-get >/dev/null; then set -- apt-get install -y tmux
+  elif command -v dnf >/dev/null; then set -- dnf install -y tmux
+  elif command -v pacman >/dev/null; then set -- pacman -S --noconfirm tmux
+  else set --; fi
+  if [ $# -gt 0 ] && command -v sudo >/dev/null; then
+    echo "tmux を入れます（管理者のパスワードを聞かれることがあります）: sudo $*"
+    # Not our stdin, which may be this very script. sudo asks on the terminal.
+    sudo "$@" </dev/null || true
+  fi
+  command -v tmux >/dev/null || echo "注意: tmux がありません。一覧への知らせは届きますが、離れた端末からの返信には tmux が必要です"
+}
 
 main() {
   bin=$HOME/.local/bin/mcp-node-agent
@@ -105,6 +120,7 @@ EOF
     printf '{"session_id":"setup-check","cwd":"/setup-check","hook_event_name":"%s"}' $e | "$bin" hook --client claude-code --verbose 2>&1
   done | grep -q 'closed -> 202' || die "受け口が応答しません: journalctl --user -u mcp-node-agent"
   echo
+  ensure_tmux
   echo "終わりました。この機器は「$(sed -n 's/^NODE_NAME=//p' "$env")」として、Web UI の「あなた待ち」に出ます。"
 }
 

@@ -179,6 +179,25 @@ func TestAttentionUI_ListSaysWhereToGoAndWhatToAnswer(t *testing.T) {
 	}
 }
 
+func TestAttentionUI_LinksToTheConversation(t *testing.T) {
+	f := newAttUI(t)
+	it := f.event("pyramid/codex/0199-a", "done", "x")
+	for _, s := range []string{"pyramid/claude-code/s", "pyramid/codex/a b", "pyramid/codex", "../codex/x", "pyramid/codex/a/b"} {
+		f.event(s, "done", "x")
+	}
+	if strings.Contains(f.get("/ui/attention"), "会話を開く") {
+		t.Error("no links without mcp-talk")
+	}
+	f.ui.talkURL = "https://gw.example.test:8444"
+	const link = `<a href="https://gw.example.test:8444/c/pyramid/codex/0199-a">会話を開く</a>`
+	if body := f.get("/ui/attention"); strings.Count(body, "会話を開く") != 1 || !strings.Contains(body, link) {
+		t.Error("exactly the Codex conversation has a link")
+	}
+	if body := f.get("/ui/attention?item=" + it.OpenedItemID); strings.Count(body, link) != 2 {
+		t.Error("the page that a notification opens needs it too")
+	}
+}
+
 func TestAttentionUI_ReceivedTextIsNeverMarkup(t *testing.T) {
 	f := newAttUI(t)
 	const evil = `"><script>alert(1)</script><img src=x onerror=alert(2)>`

@@ -1,10 +1,14 @@
 mod agent;
 mod apps;
 mod attention;
+mod codex;
 mod config;
 mod hook;
 mod http1;
 mod stdio;
+mod talk;
+mod talk_link;
+mod ws;
 
 use crate::agent::NodeAgent;
 use crate::config::AgentConfig;
@@ -21,6 +25,9 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "hooks") {
         std::process::exit(apps::run(&args[1..]));
+    }
+    if args.first().is_some_and(|a| a == "talk") {
+        std::process::exit(talk::run(&args[1..]));
     }
 
     let cfg = match AgentConfig::from_env() {
@@ -56,6 +63,8 @@ fn main() {
     if let Some(hook) = cfg.hook.clone() {
         attention::start(hook, &cfg.gateway_url, &cfg.internal_token);
     }
+
+    talk_link::start();
 
     let listener = match TcpListener::bind(&listen_addr) {
         Ok(l) => l,

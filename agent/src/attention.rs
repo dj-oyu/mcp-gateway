@@ -326,8 +326,8 @@ impl HookService {
     }
 }
 
-/// Lets hooks find the port and the token. Replaced at every start.
-fn write_door(file: &Path, door: &Door) -> std::io::Result<()> {
+/// Replaces a file that only this user may read.
+pub fn write_private(file: &Path, body: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -338,7 +338,7 @@ fn write_door(file: &Path, door: &Door) -> std::io::Result<()> {
     // On Windows the profile folder is already closed to other users.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&tmp)?.write_all(&serde_json::to_vec(door)?)?;
+    options.open(&tmp)?.write_all(body)?;
     std::fs::rename(&tmp, file)
 }
 
@@ -370,7 +370,8 @@ pub fn start(cfg: HookConfig, gateway_url: &str, internal_token: &str) {
         // Written after the port is ours, so that it never points at someone else.
         let addr = listener.local_addr().unwrap_or(cfg.addr).to_string();
         let door = Door { addr: addr.clone(), token, clients_dir: cfg.clients_dir.clone() };
-        if let Err(e) = write_door(&cfg.file, &door) {
+        // Lets hooks find the port and the token. Replaced at every start.
+        if let Err(e) = serde_json::to_vec(&door).map_err(Into::into).and_then(|b| write_private(&cfg.file, &b)) {
             eprintln!("mcp-node-agent: hooks are off, cannot write {}: {e}", cfg.file.display());
             return;
         }

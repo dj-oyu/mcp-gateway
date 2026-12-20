@@ -130,6 +130,7 @@
   <h1><span class="badge k-{{.Event.Kind}}">{{kind .Event.Kind}}</span> {{or .Event.Label (place .Event.SourceID)}}</h1>
   {{with .Event.Text}}<p class="text">{{.}}</p>{{end}}
   {{with .Event.Body}}<pre>{{.}}</pre>{{end}}
+  {{with .Talk}}<p><a href="{{.}}">会話を開く</a>（Tailscale が必要）</p>{{end}}
   <ul class="meta">
     {{with needs .Event.Needs}}<li>必要なこと: <b>{{.}}</b></li>{{end}}
     {{with .Event.Ref}}<li>参照: {{.}}</li>{{end}}
@@ -155,7 +156,7 @@
       <div>
         <div class="meta"><span class="badge k-{{.Kind}}">{{kind .Kind}}</span> <b>{{or .Event.Label (place .Event.SourceID)}}</b>　{{place .Event.SourceID}}　{{needs .Event.Needs}}</div>
         <div class="text">{{.Event.Text}}</div>
-        <div class="meta">{{with .Event.Ref}}{{.}}　{{end}}{{.Waiting}}前から　{{.Event.Principal}}　<a id="d-{{.ItemID}}" href="/ui/attention?item={{.ItemID}}">詳細</a></div>
+        <div class="meta">{{with .Event.Ref}}{{.}}　{{end}}{{.Waiting}}前から　{{.Event.Principal}}　<a id="d-{{.ItemID}}" href="/ui/attention?item={{.ItemID}}">詳細</a>{{with .Talk}}　<a href="{{.}}">会話を開く</a>{{end}}</div>
         {{with .Problem}}<div class="meta problem">スマホに届いていません: {{.}}</div>{{end}}
       </div>
       <form method="post" action="/ui/attention/items/{{.ItemID}}/resolve">
