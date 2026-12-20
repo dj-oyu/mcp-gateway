@@ -2,6 +2,7 @@ mod agent;
 mod antigravity;
 mod apps;
 mod attention;
+mod claude;
 mod codex;
 mod config;
 mod hook;

@@ -737,6 +737,7 @@ fn conversation(t: &Value, home: &str) -> Conversation {
         question: status["activeFlags"].as_array().is_some_and(|f| f.iter().any(|f| f == "waitingOnUserInput")),
         can_reply: matches!(state, "idle" | "active") && t["canAcceptDirectInput"] != false,
         can_queue: false, // only known after asking
+        url: String::new(),
         updated_at: t["updatedAt"].as_i64().unwrap_or_default(),
     }
 }

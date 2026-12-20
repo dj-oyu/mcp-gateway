@@ -65,6 +65,7 @@ button {
   font: inherit; min-height: 44px; padding: .5rem 1rem; border-radius: 10px;
   border: 1px solid var(--main); background: var(--main); color: var(--on-main); cursor: pointer;
 }
+a.button { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem 1.25rem; border-radius: 10px; background: var(--main); color: var(--on-main); text-decoration: none; }
 button.wide { width: 100%; }
 button.quiet { background: none; color: var(--main); border-color: var(--line); }
 button.danger { background: none; color: var(--bad); border-color: var(--line); }

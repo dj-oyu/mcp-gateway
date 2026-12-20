@@ -337,12 +337,13 @@ fn conversation(c: &Value) -> Conversation {
         can_reply: true,
         can_queue: false,
         question: false,
+        url: String::new(),
         updated_at: c["state"]["updateTime"].as_str().and_then(millis).unwrap_or_default() / 1000,
     }
 }
 
 /// Milliseconds of a time like 2026-12-20T06:45:00.123Z or 2026-12-20T06:45:00+09:00.
-fn millis(s: &str) -> Option<i64> {
+pub fn millis(s: &str) -> Option<i64> {
     let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
     let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
     let clock = n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?;

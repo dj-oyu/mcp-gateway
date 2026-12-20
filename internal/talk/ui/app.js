@@ -296,7 +296,7 @@ async function settings() {
 // --- Conversations ---
 
 // What can be done from here besides reading and writing differs.
-const apps = { codex: { name: 'Codex', stops: true, rules: true, tellsOpen: true }, antigravity: { name: 'Antigravity' } };
+const apps = { codex: { name: 'Codex', stops: true, rules: true, tellsOpen: true }, antigravity: { name: 'Antigravity' }, claude: { name: 'Claude', tellsOpen: true, elsewhere: true } };
 const states = { active: '作業中', blocked: '確認待ち', idle: '入力待ち' };
 // Without knowing what is open, every old conversation would seem to wait for an answer.
 const stateOf = (c) => (c.state === 'idle' && !apps[c.client]?.tellsOpen ? '' : c.state);
@@ -870,6 +870,17 @@ async function conversation(node, client, id) {
     ? '実行の許可を待っています。その機器の画面で答えてください。ここからは、作業を止めることだけできます。'
     : 'あなたの答えを待っています。その機器の画面で答えてください。' });
   const closed = el('p', { className: 'soft notice', hidden: true, });
+  // Nothing can be sent to Claude from here, but its own page can.
+  const elsewhere = el('p', { className: 'notice', hidden: true });
+  const pointTo = (c) => {
+    elsewhere.hidden = !app.elsewhere || c.state === 'closed';
+    const url = /^https:\/\/claude\.ai\/code\/session_[A-Za-z0-9]+$/.test(c.url) ? c.url : '';
+    if (elsewhere.dataset.url === url) return;
+    elsewhere.dataset.url = url;
+    elsewhere.replaceChildren(url
+      ? el('a', { className: 'button', href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Claude の画面で返信する' })
+      : el('span', { className: 'soft', textContent: '返信するには、その機器の Claude でこの会話の Remote Control をオンにしてください（/remote-control）。' }));
+  };
   let items = [], next = null, drawn = false, grown = false, state = '', called = null;
   const name = (c) => bar(c.name || '（名前なし）', badge(c),
     el('span', { className: 'place', textContent: `${labelOf(node)}　${[app.name, c.folder].filter(Boolean).join('　')}` }));
@@ -926,7 +937,7 @@ async function conversation(node, client, id) {
   const below = replyBox(path, app, () => ({ turn: items.at(-1)?.turn, state, unread: grown && !nearEnd() }));
   const question = questionBox(path, below, () => ({ state }));
   const queue = waitingBox(below, () => ({ turn: items.at(-1)?.turn }));
-  view.replaceChildren(more, entries, asks, question.box, queue.box, closed);
+  view.replaceChildren(more, entries, asks, question.box, queue.box, elsewhere, closed);
   scrollTo(0, 0);
 
   scrolled = () => {
@@ -952,6 +963,7 @@ async function conversation(node, client, id) {
     state = c.state;
     asks.hidden = state !== 'blocked' || !!c.question;
     closed.hidden = state !== 'closed';
+    pointTo(c);
     const note = c.can_queue ? 'デスクトップアプリなどで開いている会話か、閉じた会話です。送った文章は、順番待ちに入ります。'
       : 'その機器で開かれていない会話です。読むことだけできます。';
     if (closed.textContent !== note) closed.textContent = note;

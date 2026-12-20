@@ -3,6 +3,7 @@
 
 use crate::antigravity::Antigravity;
 use crate::attention::{tell, write_private};
+use crate::claude::Claude;
 use crate::codex::{Codex, Seen};
 use crate::hook::{door_file, home_dir};
 use crate::http1::{HttpResponse, parse_http_url, send_http_request};
@@ -153,6 +154,7 @@ pub fn status() -> String {
 struct Apps {
     codex: Option<Codex>,
     antigravity: Antigravity,
+    claude: Claude,
 }
 
 impl Apps {
@@ -216,6 +218,9 @@ impl Apps {
                 tell(id, "Web からの返信", "離れた端末から、Antigravity の会話に文章を送りました");
                 json(serde_json::to_value(sent))
             }
+            ("claude", "conversations") => json(serde_json::to_value(self.claude.conversations(cursor)?)),
+            ("claude", "history") => json(serde_json::to_value(self.claude.history(id, cursor, since)?)),
+            ("claude", "question") => Ok(Reply::Json(Value::Null)),
             _ => Err(Problem::Refused("この機器の node agent では対応していません".to_string())),
         }
     }

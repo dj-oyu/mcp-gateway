@@ -60,6 +60,9 @@ pub struct Conversation {
     /// Blocked by a question, which can be answered from elsewhere. Permissions cannot.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub question: bool,
+    /// Where it can be answered instead, in a page of the app's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
     pub updated_at: i64,
 }
 
