@@ -479,6 +479,7 @@ mod tests {
                 conf_dir: conf_dir.clone(),
                 reconcile_interval_secs: 2,
                 heartbeat_interval_secs: 10,
+                hook: None,
             },
             spawner,
         );
@@ -564,6 +565,7 @@ mod tests {
                 conf_dir: conf_dir.clone(),
                 reconcile_interval_secs: 2,
                 heartbeat_interval_secs: 10,
+                hook: None,
             },
             spawner,
         ));

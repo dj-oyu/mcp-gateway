@@ -5,6 +5,7 @@
 `mcp-gateway` acts as the **single Google OIDC gatekeeper** not only for MCP clients (OAuth 2.1), but also for human browser access to:
 1. **Gateway Web Console (`/ui/`)** — live view of all registered nodes, MCP servers, tools, and unified async jobs.
 2. **Backend WebUI Reverse Proxy (`/ui/proxy/<server>/...`)** — authenticated reverse proxy to loopback-only WebUIs running on remote nodes (such as `esp-device-broker-mcp`'s read-only Web Console on `127.0.0.1:8771`), forwarded through `mcp-node-agent` over Tailnet.
+3. **Attention screens (`/ui/attention`)** — what waits for the human, timeline, history, device and display tokens ([06](./06-attention.md) §7.3). The signage screen `/display` is not part of `/ui/*` and has its own read-only credential (§7.4).
 
 Because `mcp-gateway` owns Google OIDC authentication and Tailscale Funnel TLS termination, backend MCP servers never need their own OAuth/OIDC/Funnel code.
 

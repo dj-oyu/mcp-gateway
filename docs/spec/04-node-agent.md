@@ -66,3 +66,7 @@
 | `externalHttpNeverKilledByAgent` | `http_proxy` / `http_direct` のサーバー定義を削除しても、外部プロセス自体はエージェントから停止されない |
 | `stdioProcessMatchesConfig` | `stdio` サーバーが `conf.d` から削除された場合、その子プロセスは必ず停止される |
 | `hotReloadPreservesOtherServers` | あるサーバーの追加・削除は、他の稼働中サーバーの登録状態や子プロセスを中断しない |
+
+## 補足: アプリのフックの受け口
+
+`NODE_NAME` を設定すると、ローカルの AI アプリのフックを受けて「確認待ち」などを gateway へ送る。`mcp-node-agent hook --client <claude-code|codex|antigravity>` がフックから呼ばれる側のコマンドである。詳細は [06-attention.md](./06-attention.md) §5.4。

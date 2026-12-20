@@ -1,0 +1,320 @@
+{{define "time"}}<time datetime="{{iso .}}">{{utc .}}</time>{{end}}
+
+{{define "head"}}<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}}</title>
+<style nonce="{{.Nonce}}">
+  :root { color-scheme: dark; --bg: #0f1117; --card: #181b23; --border: #2a2f3d; --text: #e6edf3; --muted: #9aa4af; --accent: #58a6ff;
+          --blocked: #fbb315; --failed: #dc3c3d; --done: #0aac23; --running: #3987e5; --unknown: #7d8590; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+  header { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--card); }
+  header a { color: var(--muted); text-decoration: none; padding: 6px 0; }
+  header a[aria-current] { color: var(--text); font-weight: 600; box-shadow: 0 2px 0 var(--accent); }
+  header a.console { margin-left: auto; font-size: 13px; }
+  main, #live { display: grid; gap: 16px; }
+  main { max-width: 1000px; margin: 16px auto; padding: 0 12px; }
+  main > *, #live > * { min-width: 0; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  h1 { margin: 0 0 8px; font-size: 16px; }
+  a { color: var(--accent); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .entry { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); }
+  .entry:first-child { border-top: 0; }
+  .entry > div { flex: 1; min-width: 0; }
+  .text { margin: 2px 0; font-size: 16px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .meta b { color: var(--text); }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
+  .k-blocked { color: var(--blocked); } .k-failed { color: #ff7b72; } .k-done { color: #53c556; } .k-running { color: var(--accent); }
+  .k-closed, .k-info, .k-unknown { color: var(--muted); }
+  .problem { color: #ff7b72; }
+  button { font: inherit; font-size: 14px; padding: 8px 14px; min-height: 40px; border-radius: 6px; border: 1px solid var(--border); background: #21262d; color: var(--text); cursor: pointer; white-space: nowrap; }
+  button:hover { background: #30363d; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input { font: inherit; padding: 8px 10px; min-height: 40px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  input[type=checkbox], input[type=radio] { min-height: 0; width: 18px; height: 18px; vertical-align: -3px; }
+  pre.code { font-size: 28px; letter-spacing: .1em; text-align: center; }
+  pre { margin: 8px 0; padding: 10px; background: var(--bg); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+  .stale { background: #4d1f1f; border-color: #8b3a3a; }
+  .tools { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  .tools a { padding: 6px 0; }
+  .tools a[aria-current] { color: var(--text); text-decoration: none; font-weight: 600; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; }
+  .legend span { display: inline-flex; gap: 5px; align-items: center; }
+  .row, .axis { display: grid; grid-template-columns: 230px 1fr; gap: 0 12px; align-items: center; }
+  .row { padding: 6px 0; border-top: 1px solid var(--border); }
+  .row > div { min-width: 0; }
+  .name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ticks { display: grid; grid-template-columns: repeat(7, 1fr); color: var(--muted); font-size: 11px; white-space: nowrap; }
+  svg.bars { display: block; width: 100%; height: 26px; }
+  .grid { stroke: #303541; } .now { stroke: var(--muted); }
+  .s-running { fill: var(--running); } .s-blocked { fill: var(--blocked); }
+  .s-unknown { fill: transparent; stroke: var(--unknown); stroke-dasharray: 3 3; }
+  .s-expected { fill: var(--running); opacity: .3; }
+  .p { stroke: var(--card); stroke-width: 2; paint-order: stroke; }
+  .p-done { fill: var(--done); } .p-failed { fill: var(--failed); } .p-closed { fill: var(--unknown); }
+  @media (max-width: 640px) {
+    .row, .axis { grid-template-columns: 1fr; } .axis > span { display: none; }
+    .legend { margin-left: 0; } .ticks { font-size: 10px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a href="/ui/attention"{{if eq .Active "list"}} aria-current="page"{{end}}>あなた待ち</a>
+  <a href="/ui/attention/history"{{if eq .Active "history"}} aria-current="page"{{end}}>履歴</a>
+  <a href="/ui/attention/devices"{{if eq .Active "devices"}} aria-current="page"{{end}}>機器</a>
+  <a href="/ui/attention/setup"{{if eq .Active "setup"}} aria-current="page"{{end}}>導入</a>
+  <a class="console" href="/ui/">MCP Gateway Console</a>
+</header>
+<main>
+{{end}}
+
+{{define "foot"}}</main>
+<script nonce="{{.Nonce}}">
+(() => {
+  const two = n => String(n).padStart(2, '0');
+  const clock = d => two(d.getHours()) + ':' + two(d.getMinutes());
+  const localize = root => root.querySelectorAll('time').forEach(t => {
+    const d = new Date(t.dateTime), day = (d.getMonth() + 1) + '/' + d.getDate();
+    t.title = d.toLocaleString();
+    t.textContent = t.dataset.show === 'day' ? day
+      : t.dataset.show === 'clock' || d.toDateString() === new Date().toDateString() ? clock(d) : day + ' ' + clock(d);
+  });
+  localize(document);
+  document.addEventListener('submit', e => {
+    const q = e.target.dataset.confirm;
+    if (q && !confirm(q)) e.preventDefault();
+  });
+
+  const live = document.getElementById('live'), stale = document.getElementById('stale');
+  if (!live) return;
+  let last = new Date(), busy = false;
+  async function refresh() {
+    // Never pull the page away from under a press or a text selection.
+    if (busy || document.hidden || live.matches(':active') || !getSelection().isCollapsed) return;
+    busy = true;
+    try {
+      const res = await fetch(location.href, { redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      if (res.type === 'opaqueredirect') { location.reload(); return; } // signed out
+      if (!res.ok) throw new Error(res.status);
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+      const focus = live.contains(document.activeElement) ? document.activeElement.id : '';
+      live.replaceChildren(...document.importNode(doc.getElementById('live'), true).childNodes);
+      localize(live);
+      if (focus) document.getElementById(focus)?.focus();
+      document.title = doc.title;
+      last = new Date();
+      stale.hidden = true;
+    } catch {
+      stale.textContent = '更新できていません。下の内容は ' + clock(last) + ' 時点のものです。';
+      stale.hidden = false;
+    } finally { busy = false; }
+  }
+  setInterval(refresh, 10000);
+  document.addEventListener('visibilitychange', refresh);
+})();
+</script>
+</body>
+</html>
+{{end}}
+
+{{define "glyph"}}{{if eq . "done"}}<path class="p p-done" d="M0-7L7 0L0 7L-7 0Z"/>{{else if eq . "failed"}}<path class="p p-failed" d="M-6-3.5L-3.5-6L0-2.5L3.5-6L6-3.5L2.5 0L6 3.5L3.5 6L0 2.5L-3.5 6L-6 3.5L-2.5 0Z"/>{{else}}<path class="p p-closed" d="M-4.5-4.5H4.5V4.5H-4.5Z"/>{{end}}{{end}}
+
+{{define "detail"}}
+<section>
+  <h1><span class="badge k-{{.Event.Kind}}">{{kind .Event.Kind}}</span> {{or .Event.Label (place .Event.SourceID)}}</h1>
+  {{with .Event.Text}}<p class="text">{{.}}</p>{{end}}
+  {{with .Event.Body}}<pre>{{.}}</pre>{{end}}
+  <ul class="meta">
+    {{with needs .Event.Needs}}<li>必要なこと: <b>{{.}}</b></li>{{end}}
+    {{with .Event.Ref}}<li>参照: {{.}}</li>{{end}}
+    <li>送信元: {{.Event.SourceID}}</li>
+    <li>認証された送り手: {{.Event.Principal}}</li>
+    <li>発生 {{template "time" .Event.OccurredAt}}　受信 {{template "time" .Event.ReceivedAt}}</li>
+    {{with .Item}}{{if not .ResolvedAt.IsZero}}<li>解決済み {{template "time" .ResolvedAt}}（{{$.Resolution}}）</li>{{end}}{{end}}
+    {{range .Warnings}}<li>警告 {{.Field}}: {{.Message}}</li>{{end}}
+    {{range .Deliveries}}<li>スマホへの{{delivery (printf "%s %s" .Step .State)}}（{{.Attempts}} 回{{if not .LastAttemptAt.IsZero}}、最後は {{template "time" .LastAttemptAt}}{{end}}）{{with .LastError}} <span class="problem">{{.}}</span>{{end}}</li>{{end}}
+  </ul>
+</section>
+{{end}}
+
+{{define "list"}}{{template "head" .}}{{$csrf := .CSRF}}
+<section id="stale" class="stale" role="status" hidden></section>
+<div id="live">{{with .View}}
+{{if .Missing}}<section>この知らせは見つかりません。保持期間を過ぎて消えた可能性があります。</section>{{end}}
+{{with .Detail}}{{template "detail" .}}{{end}}
+<section>
+  <h1>あなた待ち {{len .Items}} 件</h1>
+  {{if .Items}}<ul>{{range .Items}}
+    <li class="entry">
+      <div>
+        <div class="meta"><span class="badge k-{{.Kind}}">{{kind .Kind}}</span> <b>{{or .Event.Label (place .Event.SourceID)}}</b>　{{place .Event.SourceID}}　{{needs .Event.Needs}}</div>
+        <div class="text">{{.Event.Text}}</div>
+        <div class="meta">{{with .Event.Ref}}{{.}}　{{end}}{{.Waiting}}前から　{{.Event.Principal}}　<a id="d-{{.ItemID}}" href="/ui/attention?item={{.ItemID}}">詳細</a></div>
+        {{with .Problem}}<div class="meta problem">スマホに届いていません: {{.}}</div>{{end}}
+      </div>
+      <form method="post" action="/ui/attention/items/{{.ItemID}}/resolve">
+        <input type="hidden" name="csrf_token" value="{{$csrf}}">
+        <button id="r-{{.ItemID}}">解決済みにする</button>
+      </form>
+    </li>{{end}}</ul>
+  {{else}}<p>待っているものはありません。</p>{{end}}
+  {{if .PhoneOff}}<p class="meta">スマホへの通知は設定されていません（GW_NTFY_TOPIC_URGENT / GW_NTFY_TOPIC_NORMAL）。</p>{{end}}
+</section>
+<section id="timeline">
+  <h1>工程表</h1>
+  <div class="tools">
+    {{$hours := .Timeline.Hours}}{{range .HoursList}}<a id="h-{{.}}" href="/ui/attention?hours={{.}}"{{if eq . $hours}} aria-current="true"{{end}}>{{if eq . 168}}7 日{{else}}{{.}} 時間{{end}}</a>{{end}}
+    <div class="legend">
+      <span><svg width="14" height="10" aria-hidden="true"><rect class="s-running" y="2" width="14" height="6" rx="2"/></svg>作業</span>
+      <span><svg width="14" height="10" aria-hidden="true"><rect class="s-blocked" width="14" height="10" rx="2"/></svg>あなた待ち</span>
+      <span><svg width="14" height="10" aria-hidden="true"><rect class="s-unknown" x="1" y="1" width="12" height="8" rx="2"/></svg>連絡なし</span>
+      <span><svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">{{template "glyph" "done"}}</svg>完了</span>
+      <span><svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">{{template "glyph" "failed"}}</svg>失敗</span>
+      <span><svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">{{template "glyph" "closed"}}</svg>終了</span>
+    </div>
+  </div>
+  {{if .Timeline.Rows}}
+  {{range .Timeline.Rows}}<div class="row">
+    <div>
+      <div class="name">{{or .Source.Label .Place}}</div>
+      <div class="meta">{{.Place}}　<span class="k-{{.State}}">{{kind .State}}</span> {{template "time" .Since}}{{if not .ExpectedAt.IsZero}}　見込み {{template "time" .ExpectedAt}}{{end}}</div>
+    </div>
+    <svg class="bars" role="img" aria-label="{{or .Source.Label .Place}}: {{kind .State}}">
+      <line class="grid" x1="14.29%" x2="14.29%" y2="26"/><line class="grid" x1="28.57%" x2="28.57%" y2="26"/><line class="grid" x1="42.86%" x2="42.86%" y2="26"/><line class="grid" x1="57.14%" x2="57.14%" y2="26"/><line class="grid" x1="71.43%" x2="71.43%" y2="26"/>
+      {{range .Spans}}<rect class="s-{{.Kind}}" x="{{.X}}" width="{{.Width}}" {{if eq .Kind "blocked"}}y="4" height="18"{{else}}y="8" height="10"{{end}} rx="2"><title>{{.Title}}</title></rect>{{end}}
+      <line class="now" x1="85.71%" x2="85.71%" y2="26"/>
+      {{range .Points}}<svg x="{{.X}}" y="13" overflow="visible"><title>{{.Title}}</title>{{template "glyph" .Kind}}</svg>{{end}}
+    </svg>
+  </div>{{end}}
+  <div class="axis"><span></span><div class="ticks">{{range .Timeline.Ticks}}<span><time datetime="{{iso .}}" data-show="{{if eq $hours 168}}day{{else}}clock{{end}}">{{utc .}}</time></span>{{end}}<span>いま</span></div></div>
+  {{if .Timeline.More}}<p class="meta">最近のものから {{len .Timeline.Rows}} 件だけを表示しています。</p>{{end}}
+  {{else}}<p>この期間の知らせはありません。</p>{{end}}
+</section>
+{{end}}</div>
+{{template "foot" .}}{{end}}
+
+{{define "history"}}{{template "head" .}}{{with .View}}
+{{if .Rejections}}<section>
+  <h1>受け付けなかったもの</h1>
+  <ul>{{range .Rejections}}<li class="entry"><div><div class="meta"><b>{{.Principal}}</b>　{{template "time" .At}}　{{.Count}} 回</div><div>{{.Reason}}</div></div></li>{{end}}</ul>
+  <p class="meta">gateway を再起動すると消えます。</p>
+</section>{{end}}
+<section>
+  <h1>履歴</h1>
+  {{if .Entries}}<ul>{{range .Entries}}
+    <li class="entry"><div>
+      <div class="meta">{{template "time" .Event.ReceivedAt}}　<span class="badge k-{{.Event.Kind}}">{{kind .Event.Kind}}</span> <b>{{or .Event.Label (place .Event.SourceID)}}</b>　{{place .Event.SourceID}}</div>
+      {{with .Event.Text}}<div class="text">{{.}}</div>{{end}}
+      <div class="meta"><a href="{{.Link}}">詳細</a>　{{.Event.Principal}}{{if .Warnings}}　警告 {{.Warnings}}{{end}}{{range .Deliveries}}　{{delivery .}}{{end}}</div>
+    </div></li>{{end}}</ul>
+  {{else}}<p>まだ何も届いていません。</p>{{end}}
+  {{with .Next}}<p><a href="{{.}}">さらに前</a></p>{{end}}
+</section>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "event"}}{{template "head" .}}{{template "detail" .View}}{{template "foot" .}}{{end}}
+
+{{define "devices"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .View}}
+{{if .NewToken}}<section role="status">
+  <h1>{{.NewName}} のトークンを発行しました</h1>
+  <p>この画面を離れると二度と表示できません。機器に設定してください。</p>
+  <pre>{{.NewToken}}</pre>
+  <p class="meta">送信の例</p>
+  <pre>curl -X POST {{.Issuer}}/notify \
+  -H "Authorization: Bearer {{.NewToken}}" \
+  -H "Content-Type: application/json" \
+  -d '{"kind":"blocked","needs":"hands","text":"印刷物を取り出して"}'</pre>
+</section>{{end}}
+{{if .NewCode}}<section role="status">
+  <h1>{{.NewName}} の接続コード</h1>
+  <p>画面にしたい端末で {{.Issuer}}/display を開き、このコードを入力してください。{{template "time" .CodeUntil}} まで、1 回だけ使えます。</p>
+  <pre class="code">{{.NewCode}}</pre>
+</section>{{end}}
+{{if .NewDisplayToken}}<section role="status">
+  <h1>{{.NewName}} の表示トークンを発行しました</h1>
+  <p>この画面を離れると二度と表示できません。読み取り専用で、期限はありません。</p>
+  <pre>{{.NewDisplayToken}}</pre>
+  <p class="meta">取得の例</p>
+  <pre>curl {{.Issuer}}/display/api/state -H "Authorization: Bearer {{.NewDisplayToken}}"</pre>
+</section>{{end}}
+<section>
+  <h1>機器を追加</h1>
+  {{with .Error}}<p class="problem" role="alert">{{.}}</p>{{end}}
+  <form method="post" action="/ui/attention/devices">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    <label>機器名 <input name="name" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]*" title="小文字の英数字と - _" placeholder="printer-1" autocomplete="off" autocapitalize="none"></label>
+    <button>トークンを発行</button>
+  </form>
+</section>
+<section>
+  <h1>使用中の機器</h1>
+  {{if .Devices}}<ul>{{range .Devices}}<li class="entry">
+    <div><b>{{.Name}}</b><div class="meta">発行 {{template "time" .CreatedAt}}</div></div>
+    <form method="post" action="/ui/attention/devices/{{.TokenID}}/revoke" data-confirm="{{.Name}} のトークンを失効させますか？ この機器は通知を送れなくなります。">
+      <input type="hidden" name="csrf_token" value="{{$csrf}}">
+      <button>失効させる</button>
+    </form></li>{{end}}</ul>
+  {{else}}<p>まだありません。</p>{{end}}
+</section>
+<section>
+  <h1>サイネージを追加</h1>
+  <p class="meta">件数・種類・送信元の名前・待ち時間だけを映す、読み取り専用の画面です。</p>
+  {{with .DisplayError}}<p class="problem" role="alert">{{.}}</p>{{end}}
+  <form method="post" action="/ui/attention/displays">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    <p><label>画面の名前 <input name="name" required maxlength="32" pattern="[a-z0-9][a-z0-9_\-]*" title="小文字の英数字と - _" placeholder="living-room" autocomplete="off" autocapitalize="none"></label></p>
+    <p><label><input type="checkbox" name="show_text" value="1"> 知らせの文も映す（自分しか見ない場所だけ）</label></p>
+    <button name="how" value="code">接続コードを作る</button>
+    <button name="how" value="token">トークンを発行（M5Stack など）</button>
+  </form>
+</section>
+<section>
+  <h1>使用中のサイネージ</h1>
+  {{if .Displays}}<ul>{{range .Displays}}<li class="entry">
+    <div><b>{{.Name}}</b><div class="meta">{{if .ShowText}}内容も出す{{else}}内容は出さない{{end}}　発行 {{template "time" .CreatedAt}}{{if not .ExpiresAt.IsZero}}　期限 {{template "time" .ExpiresAt}}{{end}}</div></div>
+    <form method="post" action="/ui/attention/devices/{{.TokenID}}/revoke" data-confirm="{{.Name}} を失効させますか？ この画面には何も映らなくなります。">
+      <input type="hidden" name="csrf_token" value="{{$csrf}}">
+      <button>失効させる</button>
+    </form></li>{{end}}</ul>
+  {{else}}<p>まだありません。</p>{{end}}
+</section>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "setup"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .View}}
+{{if .Command}}<section role="status">
+  <h1>{{.SystemName}}で、次の 1 行を実行してください</h1>
+  <pre id="command">{{.Command}}</pre>
+  <p class="meta">コードは {{template "time" .CodeUntil}} まで、1 回だけ使えます。AI アプリを使うユーザーで実行します（{{if eq .System "windows"}}PowerShell。管理者でなくて構いません{{else}}root ではなく{{end}}）。</p>
+</section>{{end}}
+<section>
+  <h1>PC・ボードを追加</h1>
+  <p>その機器の Claude Code・Codex・Antigravity の「確認待ち」や「終了」が、この一覧に届くようになります。</p>
+  {{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>{{else}}
+  {{with .Error}}<p class="problem" role="alert">{{.}}</p>{{end}}
+  <form method="post" action="/ui/attention/setup">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    <p><label>機器の名前 <input name="name" value="{{.Name}}" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]*" title="小文字の英数字と - _" placeholder="空なら機器のホスト名" autocomplete="off" autocapitalize="none"></label></p>
+    <p><label><input type="radio" name="system" value="windows"{{if ne .System "linux"}} checked{{end}}> Windows</label>
+       <label><input type="radio" name="system" value="linux"{{if eq .System "linux"}} checked{{end}}> Linux（x86_64 / ARM64）</label></p>
+    <button name="how" value="file">スクリプトをダウンロード</button>
+    <button name="how" value="command">1 行のコマンドを表示</button>
+  </form>
+  <p class="meta">導入する機器が Tailscale につながっている必要があります。画面のない機器には「1 行のコマンド」が便利です。</p>{{end}}
+</section>
+<section>
+  <h1>ダウンロードしたスクリプトの動かし方</h1>
+  <p class="meta">Windows（PowerShell）</p>
+  <pre>powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\install-mcp-node-agent.ps1"</pre>
+  <p class="meta">Linux</p>
+  <pre>sh ~/Downloads/install-mcp-node-agent.sh</pre>
+  <p>スクリプトに入っているのは、30 分で切れる 1 回限りのコードだけです。導入した後も、更新するときや、AI アプリを後から入れたときに、同じファイルをもう一度実行できます。</p>
+  <p>取り除くときは、Windows は末尾に <code>-Uninstall</code>、Linux は <code>--uninstall</code> を付けます。</p>
+  <p>Codex だけは、導入した後に Codex で <code>/hooks</code> を開き、8 件を承認してください。</p>
+</section>
+{{end}}{{template "foot" .}}{{end}}

@@ -1,5 +1,8 @@
 mod agent;
+mod apps;
+mod attention;
 mod config;
+mod hook;
 mod http1;
 mod stdio;
 
@@ -12,6 +15,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "hook") {
+        hook::run(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "hooks") {
+        std::process::exit(apps::run(&args[1..]));
+    }
+
     let cfg = match AgentConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -41,6 +52,10 @@ fn main() {
             }
         }
     });
+
+    if let Some(hook) = cfg.hook.clone() {
+        attention::start(hook, &cfg.gateway_url, &cfg.internal_token);
+    }
 
     let listener = match TcpListener::bind(&listen_addr) {
         Ok(l) => l,

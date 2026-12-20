@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/config"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
 	"github.com/dj-oyu/mcp-gateway/internal/kvstore"
@@ -17,6 +18,7 @@ import (
 	"github.com/dj-oyu/mcp-gateway/internal/oauth"
 	"github.com/dj-oyu/mcp-gateway/internal/openaitunnel"
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
+	"github.com/dj-oyu/mcp-gateway/internal/setup"
 	"github.com/dj-oyu/mcp-gateway/internal/store"
 	"github.com/dj-oyu/mcp-gateway/internal/vfs"
 	"github.com/dj-oyu/mcp-gateway/internal/webui"
@@ -37,9 +39,23 @@ func main() {
 	}
 	defer func() { _ = st.Close() }()
 	// Clean up any legacy/expired rows at startup, then hourly (0 writes when idle).
-	if n, err := st.SweepExpired(ctx, time.Now()); err == nil && n > 0 {
-		log.Printf("swept %d expired sqlite rows at startup", n)
+	sweep := func() {
+		now := time.Now()
+		if n, err := st.SweepExpired(ctx, now); err != nil {
+			log.Printf("sweep error: %v", err)
+		} else if n > 0 {
+			log.Printf("swept %d expired sqlite rows", n)
+		}
+		if n, err := st.SweepAttention(ctx, now, store.AttentionRetention{
+			DoneExpiry: attention.DoneExpiry,
+			History:    cfg.AttentionHistory,
+		}); err != nil {
+			log.Printf("attention sweep error: %v", err)
+		} else if n > 0 {
+			log.Printf("swept %d attention rows", n)
+		}
 	}
+	sweep()
 	go func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
@@ -48,9 +64,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if n, err := st.SweepExpired(ctx, time.Now()); err == nil && n > 0 {
-					log.Printf("swept %d expired sqlite rows", n)
-				}
+				sweep()
 			}
 		}
 	}()
@@ -89,7 +103,16 @@ func main() {
 		}
 	}()
 
+	attn := attention.New(attention.Config{
+		Store:         st,
+		InternalToken: cfg.InternalToken,
+		StaleAfter:    cfg.AttentionStale,
+	})
+
+	setupSvc := setup.New(setup.Config{GatewayURL: cfg.InternalURL, InternalToken: cfg.InternalToken, Dir: cfg.SetupDir})
+
 	vfsExec := vfs.New(reg, disp, backendClient)
+	vfsExec.MountAttention(attn)
 	mcpSrv := mcpserver.New(vfsExec)
 
 	var tunnelRunner *openaitunnel.Runner
@@ -106,6 +129,29 @@ func main() {
 		log.Printf("embedded OpenAI Secure MCP Tunnel started (tunnel_id=%s)", cfg.OpenAITunnelID)
 	}
 
+	if cfg.NtfyTopicUrgent != "" {
+		deliverer := attention.NewDeliverer(attention.NtfyConfig{
+			Store:       st,
+			URL:         cfg.NtfyURL,
+			UrgentTopic: cfg.NtfyTopicUrgent,
+			NormalTopic: cfg.NtfyTopicNormal,
+			Token:       cfg.NtfyToken,
+			IssuerURL:   cfg.IssuerURL,
+			PushAfter:   cfg.AttentionPushAfter,
+		})
+		delivered := make(chan struct{})
+		go func() {
+			defer close(delivered)
+			deliverer.Run(ctx)
+		}()
+		// Runs before the store closes, so the last outcome is saved.
+		defer func() {
+			stop()
+			<-delivered
+		}()
+		log.Printf("ntfy delivery started (server=%s)", cfg.NtfyURL)
+	}
+
 	// Public Listener (behind Tailscale Funnel :443)
 	pubMux := http.NewServeMux()
 	uiSrv := webui.NewServer(webui.Config{
@@ -116,11 +162,16 @@ func main() {
 		OIDC:             googleOIDC,
 		Registry:         reg,
 		Dispatcher:       disp,
+		Attention:        attn,
+		Setup:            setupSvc,
+		AttentionStale:   cfg.AttentionStale,
+		PhoneEnabled:     cfg.NtfyTopicUrgent != "",
 	})
 	oauthSrv.SetUICallback(uiSrv.HandleCallback)
 	oauthSrv.RegisterRoutes(pubMux)
 	uiSrv.RegisterRoutes(pubMux)
-	pubMux.Handle("/mcp", oauthSrv.RequireBearer(mcpSrv))
+	pubMux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpSrv)))
+	attn.RegisterPublicRoutes(pubMux)
 	pubMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
@@ -134,6 +185,8 @@ func main() {
 		InternalToken: cfg.InternalToken,
 	})
 	kvHandler.RegisterInternalRoutes(intMux)
+	attn.RegisterInternalRoutes(intMux)
+	setupSvc.RegisterInternalRoutes(intMux)
 
 	pubHTTP := &http.Server{
 		Addr:              cfg.PublicAddr,

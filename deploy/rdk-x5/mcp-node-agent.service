@@ -21,6 +21,8 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/home/sunrise/.cache /home/sunrise/.local/share/uv
+# Address and token for app hooks (NODE_NAME). Create the folder before the first start.
+ReadWritePaths=-/home/sunrise/.mcp-node-agent
 
 [Install]
 WantedBy=multi-user.target

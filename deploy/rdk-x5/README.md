@@ -7,7 +7,7 @@ ARM64 Linux SBC（RDK X5）上で `mcp-gateway` を 24/365 常駐させ、Tailsc
 - `mcp-gateway.service` — systemd サービス定義（ハードニング済み、`Restart=always`、`uvx` 用の `PATH`/`~/.cache` 設定済み）
 - `gateway.env.example` — 環境変数テンプレート（`/etc/mcp-gateway/gateway.env` へコピーして使用）
 - `setup-tailscale.sh` — 既存 `:443` 競合ガード付きで `tailscale funnel --bg 8080` を永続有効化し、`GW_ISSUER_URL` / `GW_INTERNAL_ADDR` を出力するスクリプト
-- `deploy.ps1` — Windows 11 から `linux/arm64` クロスビルド → `scp` → `systemd` 更新（＋ `-EnableFunnel` で Funnel 設定）を一括実行するスクリプト
+- `deploy.ps1` — Windows 11 から `linux/arm64` クロスビルド → `scp` → `systemd` 更新（＋ `-EnableFunnel` で Funnel 設定）を一括実行するスクリプト。Web UI の「導入」で配るファイルも作って置く（`-SkipSetup` で省略）
 
 ## 初回セットアップ手順
 
@@ -76,3 +76,25 @@ Invoke-RestMethod -Method Post `
   -ContentType "application/json" `
   -Body $body
 ```
+
+## 更新と巻き戻し
+
+```powershell
+.\deploy\rdk-x5\deploy.ps1 -SkipAgent
+```
+
+- `-SkipAgent` は gateway だけを更新し、node agent とその配下のサーバーを止めません。
+- 直前のバイナリとユニットは `*.prev`、データベースは `/var/lib/mcp-gateway/prev/` に残ります（どちらも 1 世代）。
+- この機器だけの設定（`PATH` など）は、ユニットを直接直さず `/etc/systemd/system/<unit>.d/*.conf` に書きます。ユニット本体の手直しは、次の配備で置き換わります（差分は表示されます）。
+
+gateway を巻き戻すには、次のようにします。新しい版が足した表は古い版の邪魔をしないので、データベースは戻さなくて構いません。
+
+```bash
+sudo install -m 0755 /usr/local/bin/mcp-gateway.prev /usr/local/bin/mcp-gateway && sudo systemctl restart mcp-gateway
+```
+
+## スマホ通知（任意）
+
+1. 推測できないトピック名を 2 つ作ります（`openssl rand -hex 16` を 2 回）。名前を知る人は誰でも読み書きできるため、パスワードと同じに扱います。
+2. `/etc/mcp-gateway/gateway.env` に `GW_NTFY_TOPIC_URGENT` と `GW_NTFY_TOPIC_NORMAL` を書き、`mcp-gateway` を再起動します。
+3. スマホの ntfy アプリで、両方のトピックを購読します。

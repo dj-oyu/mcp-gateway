@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	tunnelclient "github.com/openai/tunnel-client"
 
+	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/vfs"
 )
 
@@ -31,13 +32,13 @@ func NewInMemoryMCPServer(exec *vfs.Executor) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "mcp-gateway",
 		Version: "0.1.0",
-	}, nil)
+	}, &mcp.ServerOptions{Instructions: vfs.Instructions})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "mcp_exec",
-		Description: "Execute Unix-like discovery and tool invocation commands against the virtual /mcp filesystem (ls, grep, find, cat, head, tail, /mcp/tools/<name>, wait, kill, pipes |).",
+		Description: vfs.ToolDescription,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args execArgs) (*mcp.CallToolResult, any, error) {
-		res := exec.Exec(ctx, "openai-tunnel", args.Command, args.Stdin)
+		res := exec.Exec(attention.WithAgent(ctx, "tunnel"), "openai-tunnel", args.Command, args.Stdin)
 		if res.ExitCode != 0 {
 			msg := res.Stderr
 			if msg == "" {

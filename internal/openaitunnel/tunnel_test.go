@@ -8,10 +8,12 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/openaitunnel"
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
+	"github.com/dj-oyu/mcp-gateway/internal/store"
 	"github.com/dj-oyu/mcp-gateway/internal/vfs"
 )
 
@@ -50,6 +52,12 @@ func TestInMemoryMCPServer_ExposesMCPExecAndPreservesImages(t *testing.T) {
 
 	disp := dispatcher.New(stubCaller{}, time.Hour)
 	exec := vfs.New(reg, disp, nil)
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	exec.MountAttention(attention.New(attention.Config{Store: st}))
 
 	srv := openaitunnel.NewInMemoryMCPServer(exec)
 	srvT, cliT := mcp.NewInMemoryTransports()
@@ -68,6 +76,20 @@ func TestInMemoryMCPServer_ExposesMCPExecAndPreservesImages(t *testing.T) {
 	toolsRes, err := sess.ListTools(ctx, &mcp.ListToolsParams{})
 	if err != nil || len(toolsRes.Tools) != 1 || toolsRes.Tools[0].Name != "mcp_exec" {
 		t.Fatalf("expected single tool mcp_exec, got %+v err=%v", toolsRes, err)
+	}
+
+	if toolsRes.Tools[0].Description != vfs.ToolDescription || sess.InitializeResult().Instructions != vfs.Instructions {
+		t.Fatal("both entrances must describe the gateway the same way")
+	}
+	note, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mcp_exec",
+		Arguments: map[string]any{"command": "/mcp/tools/notify --source s --kind blocked --text x"},
+	})
+	if err != nil || note.IsError {
+		t.Fatalf("notify: %+v err=%v", note, err)
+	}
+	if open, _ := st.ListOpenAttentionItems(ctx); len(open) != 1 || open[0].Event.Principal != "tunnel" {
+		t.Fatalf("open = %+v", open)
 	}
 
 	// 1. VFS discovery via ls /mcp/tools
