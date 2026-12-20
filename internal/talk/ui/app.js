@@ -139,6 +139,14 @@ function act(button, f) {
   return button;
 }
 
+// What the user calls the machines, as /api/me said last.
+const labels = new Map();
+const labelOf = (node) => labels.get(node) || node;
+function learn(me) {
+  labels.clear();
+  for (const n of me.nodes) labels.set(n.name, n.label);
+}
+
 const when = (ms) => (ms ? new Date(ms).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }) : 'なし');
 
 // Says where we are. The bar stays on the screen while the page scrolls.
@@ -152,6 +160,7 @@ function signIn() {
   closeScreen();
   token.set('');
   home = null;
+  labels.clear();
   back.hidden = menu.hidden = true;
   bar('ログイン');
   scrollTo(0, 0);
@@ -186,10 +195,12 @@ function showCode(where, r, about) {
 
 const events = {
   passkey_added: '端末を登録', passkey_revoked: '端末を失効', node_joined: '機器が参加', node_removed: '機器を外した',
+  node_labelled: '機器の表示名',
 };
 
 async function settings() {
   const me = await call('GET', '/api/me');
+  learn(me);
   if (location.pathname !== '/settings') return; // left while it was read
   status.textContent = '';
   const nodeCode = el('div'), keyCode = el('div');
@@ -199,10 +210,17 @@ async function settings() {
       el('h2', { textContent: '機器' }),
       me.nodes.length ? el('ul', {}, ...me.nodes.map((n) => el('li', {},
         el('div', {},
-          el('div', { textContent: n.name }),
+          el('div', { textContent: labelOf(n.name) }),
+          n.label ? el('div', { className: 'soft', textContent: n.name }) : null,
           el('div', { className: 'soft', textContent: n.online ? 'つながっています' : '最後の接続: ' + when(n.seen_at) })),
+        act(el('button', { className: 'quiet', textContent: '表示名', ariaLabel: `${labelOf(n.name)} の表示名を変える` }), async () => {
+          const label = prompt(`「${n.name}」の表示名（空にすると元の名前に戻ります）`, n.label);
+          if (label === null) return;
+          await api('POST', `/api/nodes/${encodeURIComponent(n.name)}/label`, { label });
+          await settings();
+        }),
         act(el('button', { className: 'danger', textContent: '外す' }), async () => {
-          if (!confirm(`「${n.name}」を外しますか？ この機器の会話を読めなくなります。`)) return;
+          if (!confirm(`「${labelOf(n.name)}」を外しますか？ この機器の会話を読めなくなります。`)) return;
           await api('POST', `/api/nodes/${encodeURIComponent(n.name)}/remove`);
           await settings();
         }))))
@@ -231,7 +249,7 @@ async function settings() {
       el('h2', { textContent: '最近の送信' }),
       me.sends.length ? el('ul', {}, ...me.sends.map((s) => el('li', {},
         el('div', {},
-          el('a', { href: `/c/${s.node}/${s.client}/${s.conversation}`, textContent: `${s.node} の ${apps[s.client] || s.client}` }),
+          el('a', { href: `/c/${s.node}/${s.client}/${s.conversation}`, textContent: `${labelOf(s.node)} の ${apps[s.client] || s.client}` }),
           `: ${{ stop: '作業を止める', answer: '質問への答え' }[s.op] || s.chars + ' 文字'}`,
           el('div', { className: 'soft', textContent: `${when(s.at)}／${s.by || '失効した端末'}／${s.op === 'stop' && s.state === 'submitted' ? '止めました' : outcomes[s.state]}` })))))
         : el('p', { className: 'soft', textContent: 'まだありません。文章そのものは、ここには残りません。' })),
@@ -310,10 +328,13 @@ function keepLooking(look) {
 // The list stays in memory while a conversation is open, so that going back shows it at once, where
 // it was. It is never stored.
 let home = null;
+const few = 5; // past conversations shown before the button
 
 function makeList() {
-  const links = new Map(), older = new Map(); // by address; by machine: what was read with the button
-  const away = el('div', { className: 'away soft' });
+  const links = new Map(), machines = new Map(); // by address; by name
+  let only = '', opened = false; // the machine picked at the top; all past conversations are shown
+  const pick = el('div', { className: 'machines', role: 'group', ariaLabel: '表示する機器' });
+  const note = el('p', { className: 'soft' });
   const groups = [
     ['確認待ち', (c) => c.state === 'blocked'],
     ['開いている会話', (c) => c.state === 'active' || c.state === 'idle'],
@@ -322,69 +343,133 @@ function makeList() {
     const rows = el('ul', { className: 'talks' });
     return { has, rows, section: el('section', { hidden: true }, el('h2', { textContent: name }), rows) };
   });
-  groups[0].section.className = 'waiting';
-  let first = [];
-  const nextOf = (f) => (older.has(f.node) ? older.get(f.node).next : f.next);
+  const [waiting, , past] = groups;
+  waiting.section.className = 'waiting';
+  const picked = (m) => !only || m.name === only;
+  const nextOf = (m) => (m.online ? (m.older ? m.olderNext : m.next) : null);
 
   // A row is changed only where it differs: a finger may be on it.
-  const rowOf = (href, c) => {
+  const rowOf = (href, c, place) => {
     if (!links.has(href)) links.set(href, { row: el('li', {}, el('a', { className: 'talk', href })) });
     const link = links.get(href), time = ago(c.updated_at * 1000);
-    const same = JSON.stringify([c.name, c.state, c.folder, time]);
+    const same = JSON.stringify([c.name, c.state, place, time]);
     if (link.same !== same) {
       link.row.firstChild.replaceChildren(
         el('span', { className: 'name', textContent: c.name || '（名前なし）' }),
         el('span', { className: 'soft' }, badge(c.state),
-          el('span', { className: 'place', textContent: `${c.node}　${c.folder}` }), el('span', { textContent: time })));
+          el('span', { className: 'place', textContent: place }), el('span', { textContent: time })));
     }
     Object.assign(link, { same, c });
     return link.row;
   };
+  const chip = (name) => {
+    const button = el('button', { type: 'button', className: 'machine' });
+    button.addEventListener('click', () => {
+      only = name;
+      draw();
+    });
+    return button;
+  };
+  const everything = chip('');
+  everything.textContent = 'すべて';
+  const drawChip = (m, count) => {
+    const [state, says] = !m.online ? ['off', 'つながっていません'] : m.why ? ['fault', '読めません'] : ['on', 'つながっています'];
+    const same = JSON.stringify([labelOf(m.name), state, count]);
+    if (m.same === same) return;
+    m.same = same;
+    m.chip.ariaLabel = `${labelOf(m.name)}、${says}${count ? `、確認待ち ${count} 件` : ''}`;
+    m.chip.replaceChildren(...[
+      el('span', { className: 'dot ' + state }),
+      el('span', { className: 'place', textContent: labelOf(m.name) }),
+      count ? el('span', { className: 'count', textContent: count }) : null].filter(Boolean));
+  };
+  const noteOf = (shown, any) => {
+    if (!machines.size) return ['会話を読む機器がありません。', el('a', { href: '/settings', textContent: '設定で追加' }), 'してください。'];
+    const m = shown.length === 1 ? shown[0] : null;
+    if (m && !m.online) return [`${labelOf(m.name)} は今つながっていません。最後の接続: ${when(m.seen_at)}`];
+    if (m?.why) return [`${labelOf(m.name)}: ${m.why}`];
+    if (any) return [];
+    if (shown.some((x) => x.online && !x.read)) return ['読み込み中…'];
+    if (shown.every((x) => !x.online)) return ['つながっている機器がありません。'];
+    return [shown.some((x) => x.online && x.why) ? '会話を読めない機器があります。「!」の付いた機器を選ぶと、理由が出ます。' : '会話がありません。'];
+  };
   const draw = () => {
-    const all = new Map();
-    for (const { node, items } of first) {
-      for (const c of [...items, ...(older.get(node)?.items || [])]) {
-        const href = `/c/${node}/${c.client}/${c.id}`;
-        if (!all.has(href)) all.set(href, { node, ...c });
+    const all = [...machines.values()], shown = all.filter(picked), found = new Map();
+    for (const m of all) {
+      for (const c of m.online ? [...m.items, ...(m.older || [])] : []) {
+        const href = `/c/${m.name}/${c.client}/${c.id}`;
+        if (!found.has(href)) found.set(href, { node: m.name, ...c });
       }
     }
-    const rows = new Map(groups.map((g) => [g, []]));
-    for (const [href, c] of [...all].sort(([, a], [, b]) => b.updated_at - a.updated_at)) {
-      rows.get(groups.find((g) => g.has(c))).push(rowOf(href, c));
+    const rows = new Map(groups.map((g) => [g, []])), counts = new Map();
+    for (const [href, c] of [...found].sort(([, a], [, b]) => b.updated_at - a.updated_at)) {
+      const g = groups.find((x) => x.has(c));
+      if (g === waiting) counts.set(c.node, (counts.get(c.node) || 0) + 1); // these are never left out
+      else if (only && c.node !== only) continue;
+      const named = g === waiting || !only;
+      rows.get(g).push(() => rowOf(href, c, named ? `${labelOf(c.node)}　${c.folder}` : c.folder));
     }
+    const rest = opened ? 0 : Math.max(rows.get(past).length - few, 0);
+    if (rest) rows.get(past).length = few;
     for (const [g, r] of rows) {
-      sync(g.rows, r);
+      sync(g.rows, r.map((f) => f()));
       g.section.hidden = !r.length;
     }
-    more.hidden = !first.some(nextOf);
+    unfold.hidden = !rest;
+    unfold.textContent = `ほか ${rest} 件を表示`;
+    more.hidden = !!rest || !shown.some(nextOf);
+
+    everything.ariaPressed = String(!only);
+    for (const m of all) {
+      drawChip(m, counts.get(m.name));
+      m.chip.ariaPressed = String(only === m.name);
+    }
+    pick.hidden = all.length < 2;
+    sync(pick, [everything, ...all.map((m) => m.chip)]);
+    note.replaceChildren(...noteOf(shown, rows.get(groups[1]).length + rows.get(past).length + (only ? 0 : rows.get(waiting).length)));
   };
-  const more = act(el('button', { className: 'quiet wide', textContent: 'さらに前の会話', hidden: true }), async () => {
-    await Promise.all(first.filter(nextOf).map(async (f) => {
-      const r = await call('GET', `/api/nodes/${f.node}/codex?next=${encodeURIComponent(nextOf(f))}`);
-      older.set(f.node, { items: [...(older.get(f.node)?.items || []), ...r.items], next: r.next });
-    }));
+  const unfold = el('button', { type: 'button', className: 'quiet wide', hidden: true });
+  unfold.addEventListener('click', () => {
+    opened = true;
     draw();
+    past.rows.children[few]?.firstChild.focus({ preventScroll: true });
   });
+  past.section.append(unfold);
+  const more = act(el('button', { className: 'quiet wide', textContent: 'さらに前の会話', hidden: true }), async () => {
+    await Promise.all([...machines.values()].filter((m) => picked(m) && nextOf(m)).map(async (m) => {
+      const r = await call('GET', `/api/nodes/${m.name}/codex?next=${encodeURIComponent(nextOf(m))}`);
+      m.older = [...(m.older || []), ...r.items];
+      m.olderNext = r.next;
+      draw();
+    }));
+  });
+  // Each machine is drawn when it answers, and asked again only after that.
+  const read = (m) => {
+    m.reading ||= call('GET', `/api/nodes/${m.name}/codex`).then((r) => {
+      Object.assign(m, { items: r.items, next: r.next, why: '', read: true });
+    }, (e) => {
+      if (e.status === 401 || e.status === 0) throw e;
+      Object.assign(m, { items: [], next: null, why: e.message, read: true });
+    }).then(draw).finally(() => { m.reading = null; });
+    return m.reading;
+  };
   const look = async (current) => {
     const me = await call('GET', '/api/me');
-    const got = await Promise.all(me.nodes.map(async ({ name: node, online }) => {
-      if (!online) return { node, items: [], why: '今つながっていません' };
-      try {
-        return { node, ...await call('GET', `/api/nodes/${node}/codex`) };
-      } catch (e) {
-        if (e.status === 401 || e.status === 0) throw e;
-        return { node, items: [], why: e.message };
-      }
-    }));
-    if (!current()) return 0;
-    first = got;
+    learn(me);
+    if (current()) status.textContent = '';
+    const before = new Map(machines);
+    machines.clear();
+    for (const n of me.nodes) {
+      machines.set(n.name, Object.assign(before.get(n.name) || { items: [], chip: chip(n.name) }, n));
+    }
+    if (!machines.has(only)) only = '';
     draw();
-    away.replaceChildren(
-      ...(me.nodes.length ? [] : [el('p', {}, '会話を読む機器がありません。', el('a', { href: '/settings', textContent: '設定で追加' }), 'してください。')]),
-      ...got.filter((g) => g.why).map((g) => el('p', { textContent: `${g.node}: ${g.why}` })));
+    // A slow machine does not hold up the next look at the others.
+    const reads = Promise.all([...machines.values()].filter((m) => m.online).map(read));
+    await Promise.race([reads, new Promise((done) => { setTimeout(done, 5000); })]);
     return 20;
   };
-  return { links, look, scroll: 0, parts: [away, ...groups.map((g) => g.section), more] };
+  return { links, look, scroll: 0, parts: [pick, note, ...groups.map((g) => g.section), more] };
 }
 
 async function list() {
@@ -672,12 +757,18 @@ async function conversation(node, client, id) {
   const entries = el('div', { className: 'entries' });
   const asks = el('p', { className: 'asks', hidden: true, textContent: '実行の許可を待っています。その機器の画面で答えてください。ここからは、作業を止めることだけできます。' });
   const closed = el('p', { className: 'soft notice', hidden: true, textContent: 'その機器で開かれていない会話です。読むことだけできます。' });
-  let items = [], next = null, drawn = false, grown = false, state = '';
+  let items = [], next = null, drawn = false, grown = false, state = '', called = null;
   const name = (c) => bar(c.name || '（名前なし）', badge(c.state),
-    el('span', { className: 'place', textContent: `${node}　${apps[client] || client}　${c.folder}` }));
+    el('span', { className: 'place', textContent: `${labelOf(node)}　${apps[client] || client}　${c.folder}` }));
   const known = home?.links.get(location.pathname)?.c;
   if (known) name(known);
-  else bar('会話', node);
+  else bar('会話', labelOf(node));
+  if (!labels.size) { // came by a link from outside
+    call('GET', '/api/me').then((me) => {
+      learn(me);
+      if (entries.isConnected && called) name(called);
+    }, () => {});
+  }
   status.textContent = '読み込み中…';
   const made = new Map(), groups = new Map(); // what is on the page, by ID
 
@@ -742,17 +833,19 @@ async function conversation(node, client, id) {
     if (from < 0) next = r.next; // first time, or too much happened in between
     items = [...items.slice(0, Math.max(from, 0)), ...r.items];
     const c = r.conversation;
-    name(c);
+    name(called = c);
     state = c.state;
     asks.hidden = state !== 'blocked' || !!c.question;
     closed.hidden = state !== 'closed';
     draw();
     below.show(c, items.at(-1)?.turn);
-    await question.show(c, items);
-    if (!current()) return 0;
     drawn = true;
     if (atEnd) toEnd();
     else if (items.at(-1)?.id !== last) grown = true;
+    scrolled();
+    await question.show(c, items); // may take a while
+    if (!current()) return 0;
+    if (atEnd) toEnd();
     scrolled();
     return c.state === 'active' ? 3 : 10;
   });

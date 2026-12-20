@@ -202,6 +202,16 @@ func (s *Service) Handler() http.Handler {
 		return ok, s.removeNode(r.PathValue("node"))
 	}))
 
+	mux.HandleFunc("POST /api/nodes/{node}/label", s.confirmed(func(w http.ResponseWriter, r *http.Request, _ *session) (any, error) {
+		in, err := read[struct {
+			Label string `json:"label"`
+		}](w, r, 1<<10)
+		if err != nil {
+			return nil, err
+		}
+		return ok, s.store.labelNode(r.PathValue("node"), in.Label)
+	}))
+
 	mux.HandleFunc("GET /api/nodes/{node}/{client}", s.signedIn(func(_ http.ResponseWriter, r *http.Request, _ *session) (any, error) {
 		return s.ask(r, request{Op: "conversations"})
 	}))

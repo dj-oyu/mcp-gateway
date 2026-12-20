@@ -6,11 +6,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -51,6 +54,7 @@ type passkey struct {
 
 type node struct {
 	Name     string `json:"name"`
+	Label    string `json:"label"` // what the user calls it, if not by its name
 	JoinedAt int64  `json:"joined_at"`
 	SeenAt   int64  `json:"seen_at"`
 	Online   bool   `json:"online"`
@@ -97,6 +101,15 @@ CREATE TABLE IF NOT EXISTS codes (
 CREATE TABLE IF NOT EXISTS nodes (
   name TEXT PRIMARY KEY, key_hash BLOB NOT NULL UNIQUE, joined_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS events (at INTEGER NOT NULL, what TEXT NOT NULL, detail TEXT NOT NULL);` + sendTable)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("talk store: %w", err)
+	}
+	var labelled bool // added later
+	err = db.QueryRow(`SELECT count(*) FROM pragma_table_info('nodes') WHERE name = 'label'`).Scan(&labelled)
+	if err == nil && !labelled {
+		_, err = db.Exec(`ALTER TABLE nodes ADD COLUMN label TEXT NOT NULL DEFAULT ''`)
+	}
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("talk store: %w", err)
@@ -310,7 +323,8 @@ func (s *store) joinNode(codeHash []byte) (name, key string, err error) {
 		if name, _, err = useCode(tx, now, codeNode, codeHash); err != nil {
 			return err
 		}
-		if err := run(tx, `INSERT OR REPLACE INTO nodes VALUES (?,?,?,0)`, name, hashOf(key), now); err != nil {
+		if err := run(tx, `INSERT INTO nodes (name, key_hash, joined_at, seen_at) VALUES (?,?,?,0)
+			ON CONFLICT (name) DO UPDATE SET key_hash = excluded.key_hash, joined_at = excluded.joined_at, seen_at = 0`, name, hashOf(key), now); err != nil {
 			return err
 		}
 		if err := withdraw(tx, `node = ?`, name); err != nil { // meant for the machine before it
@@ -335,6 +349,39 @@ func (s *store) sawNode(name string) error {
 	return err
 }
 
+// labelNode says what the pages call a machine; "" goes back to its name. Two that look alike would
+// let a reply go to the wrong one.
+func (s *store) labelNode(name, label string) error {
+	label = strings.Join(strings.Fields(label), " ")
+	if utf8.RuneCountInString(label) > 24 || strings.ContainsFunc(label, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return fail(http.StatusBadRequest, "表示名は 24 文字までで、特殊な文字は使えません")
+	}
+	if label == name {
+		label = ""
+	}
+	return s.tx(func(tx *sql.Tx, now int64) error {
+		nodes, err := nodesIn(tx)
+		if err != nil {
+			return err
+		}
+		known := false
+		for _, n := range nodes {
+			if n.Name == name {
+				known = true
+			} else if label != "" && (strings.EqualFold(label, n.Name) || strings.EqualFold(label, n.Label)) {
+				return fail(http.StatusBadRequest, "その名前は、ほかの機器が使っています")
+			}
+		}
+		if !known {
+			return errUnknown
+		}
+		if err := run(tx, `UPDATE nodes SET label = ? WHERE name = ?`, label, name); err != nil {
+			return err
+		}
+		return note(tx, now, "node_labelled", strings.TrimSuffix(name+" → "+label, " → "))
+	})
+}
+
 func (s *store) removeNode(name string) error {
 	return s.tx(func(tx *sql.Tx, now int64) error {
 		r, err := tx.Exec(`DELETE FROM nodes WHERE name = ?`, name)
@@ -351,7 +398,11 @@ func (s *store) removeNode(name string) error {
 	})
 }
 
-func all[T any](db *sql.DB, q string, dest func(*T) []any) ([]T, error) {
+type querier interface {
+	Query(q string, args ...any) (*sql.Rows, error)
+}
+
+func all[T any](db querier, q string, dest func(*T) []any) ([]T, error) {
 	rows, err := db.Query(q)
 	if err != nil {
 		return nil, err
@@ -376,9 +427,11 @@ func (s *store) passkeys() ([]passkey, error) {
 		})
 }
 
-func (s *store) nodes() ([]node, error) {
-	return all(s.db, `SELECT name, joined_at, seen_at FROM nodes ORDER BY name`,
-		func(n *node) []any { return []any{&n.Name, &n.JoinedAt, &n.SeenAt} })
+func (s *store) nodes() ([]node, error) { return nodesIn(s.db) }
+
+func nodesIn(db querier) ([]node, error) {
+	return all(db, `SELECT name, label, joined_at, seen_at FROM nodes ORDER BY name`,
+		func(n *node) []any { return []any{&n.Name, &n.Label, &n.JoinedAt, &n.SeenAt} })
 }
 
 func (s *store) events() ([]event, error) {
