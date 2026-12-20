@@ -4,7 +4,7 @@ Claude Code・Codex・Antigravity の「確認待ち」「終了」を、その�
 
 ## 新しい機器に入れる
 
-gateway の Web UI にログインし、**導入**（`/ui/attention/setup`）を開きます。スクリプトをダウンロードするか、画面のない機器では表示された 1 行を貼り付けて実行します。node agent の導入、自動起動、アプリへの登録、受け口の確認まで行います。管理者権限は要りません（Linux に tmux がないときだけ、入れるために `sudo` を使います。断っても知らせは届きます）。
+gateway の Web UI にログインし、**導入**（`/ui/attention/setup`）を開きます。スクリプトをダウンロードするか、画面のない機器では表示された 1 行を貼り付けて実行します。node agent の導入、自動起動、アプリへの登録、受け口の確認まで行い、`mcp-node-agent` を PATH に通します（新しく開いたターミナルから使えます）。管理者権限は要りません（Linux に tmux がないときだけ、入れるために `sudo` を使います。断っても知らせは届きます）。
 
 - 対応: Windows、Linux（x86_64 / ARM64、systemd のユーザーサービスが使えるもの）。
 - スクリプトに入っているのは、30 分で切れる 1 回限りのコードだけです。gateway のトークンは、実行したときに Tailnet 内で受け取ります。
@@ -22,7 +22,7 @@ NODE_NAME=my-pc
 
 ログに `mcp-node-agent hooks on 127.0.0.1:9801` と出れば開いています。systemd で動かす Linux では、先に `mkdir -m 700 ~/.mcp-node-agent` を実行します（ユニットの `ReadWritePaths` が、起動時にあるフォルダだけを書き込み可にするため）。
 
-続けて、AI アプリを使うユーザーで登録します。
+続けて、AI アプリを使うユーザーで登録します。`mcp-node-agent` は、Windows では `Install-WinNodeAgentTask.ps1` が PATH に通します（新しく開いたターミナルから使えます）。
 
 ```
 mcp-node-agent hooks install

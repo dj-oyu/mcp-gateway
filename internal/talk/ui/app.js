@@ -209,7 +209,7 @@ async function settings() {
         : el('p', { className: 'soft', textContent: 'まだありません。' }),
       el('label', {}, '追加する機器の名前（「あなた待ち」に出る名前と同じにします）', nodeName),
       act(el('button', { className: 'quiet', textContent: '機器を追加' }), async () => {
-        showCode(nodeCode, await api('POST', '/api/codes', { kind: 'node', node: nodeName.value.trim() }), 'その機器で次を実行してください。');
+        showCode(nodeCode, await api('POST', '/api/codes', { kind: 'node', node: nodeName.value.trim() }), 'その機器のターミナルで次を実行してください。「見つからない」と出たら、導入スクリプトをもう一度実行し、ターミナルを開き直してください。');
       }),
       nodeCode),
     el('section', {},

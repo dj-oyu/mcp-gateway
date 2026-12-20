@@ -72,7 +72,29 @@ function Write-ProgramRuleWarning([string]$Exe) {
         "an Allow rule opens every port it listens on, also on Public networks. Delete them unless you need them (Remove-NetFirewallRule -Name <Name>):`n$list")
 }
 
+# Adds a folder to the PATH of this user, or removes it. True if that changed anything. The rest of
+# the value stays as it is: [Environment]::SetEnvironmentVariable would expand its %...% parts.
+function Set-UserPath([string]$Folder, [switch]$Remove, [string]$Key = 'Environment') {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Key, $true)
+    try {
+        $raw = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $others = @($raw -split ';' | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ne $Folder.TrimEnd('\') })
+        $has = $others.Count -lt @($raw -split ';').Count
+        if ($has -ne [bool]$Remove) { return $false }
+        $new = if ($Remove) { $others -join ';' } elseif ($raw) { $raw.TrimEnd(';') + ';' + $Folder } else { $Folder }
+        $kind = if ($k.GetValueNames() -contains 'Path') { $k.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+        $k.SetValue('Path', $new, $kind)
+    } finally { $k.Close() }
+    # Setting any variable tells Explorer to read them again, so that new terminals see the change.
+    [Environment]::SetEnvironmentVariable('MCP_NODE_AGENT_UNUSED', $null, 'User')
+    return $true
+}
+
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$AgentExe = Join-Path $RepoRoot "agent\target\release\mcp-node-agent.exe"
+
 if ($Uninstall) {
+    if (Set-UserPath (Split-Path $AgentExe) -Remove) { Write-Host "Removed mcp-node-agent from your PATH." -ForegroundColor Yellow }
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Write-Host "Removed Scheduled Task '$TaskName'." -ForegroundColor Yellow
@@ -87,8 +109,6 @@ if ($Uninstall) {
     return
 }
 
-$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
-$AgentExe = Join-Path $RepoRoot "agent\target\release\mcp-node-agent.exe"
 if (-not (Test-Path $AgentExe)) {
     throw "mcp-node-agent.exe not found. Build it first: cargo build --release --manifest-path agent/Cargo.toml"
 }
@@ -184,4 +204,7 @@ $settings = New-ScheduledTaskSettingsSet `
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Description "MCP Node Agent (auto-discovery sidecar for mcp-gateway)" -Force | Out-Null
 Start-ScheduledTask -TaskName $TaskName
+if (Set-UserPath (Split-Path $AgentExe)) {
+    Write-Host "Added mcp-node-agent to your PATH. Terminals opened from now on find it by name." -ForegroundColor Green
+}
 Write-Host "Registered and started Scheduled Task '$TaskName' (auto-starts on logon, hidden background)." -ForegroundColor Green
