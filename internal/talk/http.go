@@ -256,7 +256,7 @@ func (s *Service) Handler() http.Handler {
 		q.N = int(n)
 		return s.ask(r, q)
 	}))
-	for _, op := range []string{"rules", "question"} {
+	for _, op := range []string{"rules", "question", "models"} {
 		mux.HandleFunc("GET /api/nodes/{node}/{client}/{conversation}/"+op, s.signedIn(func(_ http.ResponseWriter, r *http.Request, _ *session) (any, error) {
 			q := request{Op: op, Conv: r.PathValue("conversation")}
 			if !convRe.MatchString(q.Conv) {
@@ -279,8 +279,12 @@ func (s *Service) me(_ http.ResponseWriter, _ *http.Request, v *session) (any, e
 	nodes, err2 := s.store.nodes()
 	events, err3 := s.store.events()
 	sends, err4 := s.store.sends()
+	given := s.givenBuild()
 	for i := range nodes {
 		nodes[i].Online = s.broker.online(nodes[i].Name)
+		if build, heard := s.broker.build(nodes[i].Name); heard {
+			nodes[i].Version = compare(build, given)
+		}
 	}
 	return map[string]any{
 		"key": v.Key, "ends_at": v.EndsAt.UnixMilli(), "passkeys": keys, "nodes": nodes, "events": events, "sends": sends,
@@ -370,6 +374,11 @@ func (s *Service) NodeHandler() http.Handler {
 			reply(w, nil, err)
 			return
 		}
+		// One from before this says nothing, which is an answer too.
+		in, _ := read[struct {
+			Build string `json:"build"`
+		}](w, r, 1<<10)
+		s.broker.runs(name, in.Build)
 		q := s.broker.next(r.Context(), name)
 		// It may have been removed, or replaced, while it waited.
 		if now, err := s.store.nodeOf(bearer(r)); err != nil || now != name {

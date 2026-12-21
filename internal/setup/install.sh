@@ -145,7 +145,7 @@ EOF
   echo
   ensure_path
   ensure_tmux
-  echo "終わりました。この機器は「$(sed -n 's/^NODE_NAME=//p' "$env")」として、Web UI の「あなた待ち」に出ます。"
+  echo "終わりました。この機器は「$(sed -n 's/^NODE_NAME=//p' "$env")」として、Web UI の「ベル」に出ます。"
 }
 
 main "$@"

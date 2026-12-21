@@ -99,6 +99,8 @@ impl Claude {
             can_queue: false,
             question: false,
             url: remote.map(|s| format!("https://claude.ai/code/{s}")).unwrap_or_default(),
+            model: String::new(), // nothing is sent from here
+            effort: String::new(),
             updated_at: r.at,
         }
     }
@@ -111,7 +113,7 @@ impl Claude {
         let (all, open) = (self.records()?, open_sessions(&self.dir));
         let items = all.iter().skip(start).take(CONVERSATIONS).map(|r| self.describe(r, &open)).collect();
         let next = (all.len() > start.saturating_add(CONVERSATIONS)).then(|| (start + CONVERSATIONS).to_string());
-        Ok(Page { items, next, conversation: None, waiting: Vec::new() })
+        Ok(Page { items, next, conversation: None, waiting: Vec::new(), record: None })
     }
 
     /// One page, oldest first. `cursor` is where in the record the page after it begins.
@@ -154,7 +156,7 @@ impl Claude {
             };
             let conversation = cursor.is_none().then(|| self.describe(&record, &open));
             let items = all.into_iter().skip(begin).map(|r| r.entry).collect();
-            return Ok(Page { items, next, conversation, waiting: Vec::new() });
+            return Ok(Page { items, next, conversation, waiting: Vec::new(), record: None });
         }
     }
 }
@@ -274,6 +276,10 @@ fn tool(call: &Value) -> Entry {
         "Bash" | "PowerShell" => ("command", arg("command"), String::new()),
         "Edit" => ("file_change", arg("file_path"), format!("- {}\n+ {}", arg("old_string"), arg("new_string"))),
         "Write" => ("file_change", arg("file_path"), arg("content")),
+        "Agent" | "Task" => {
+            let about = [arg("subagent_type"), arg("description")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ");
+            return Entry { kind: "agent", text: about, detail: arg("prompt"), model: arg("model"), status: "inProgress".to_string(), ..Entry::default() };
+        }
         "Read" => ("tool", format!("{name} {}", arg("file_path")), String::new()),
         _ => {
             // mcp__server__tool
@@ -348,7 +354,11 @@ fn entries(raw: &[u8], start: u64, newest: bool) -> Vec<Row> {
                     spoke |= !text.is_empty();
                     add(kind, text);
                 }
-                Some("task-notification") => add("notice", "裏で動かしていた作業の知らせ".to_string()),
+                Some("task-notification") => {
+                    let (text, _) = content(v);
+                    let about = text.find("<summary>").and_then(|i| within(&text[i..], "summary")).map_or("", |(s, _)| s.trim());
+                    add("notice", if about.is_empty() { "裏で動かしていた作業の知らせ".to_string() } else { format!("裏で動かしていた作業の知らせ: {about}") });
+                },
                 Some("peer") => add("notice", "ほかの AI からのメッセージ".to_string()),
                 Some(_) => {}
             }
@@ -357,7 +367,16 @@ fn entries(raw: &[u8], start: u64, newest: bool) -> Vec<Row> {
             Some("user") => {
                 for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                     let Some(r) = b["tool_use_id"].as_str().and_then(|id| open.remove(id)).and_then(|i| out.get_mut(i)) else { continue };
-                    let (text, images) = content(&b["content"]);
+                    let (mut text, images) = content(&b["content"]);
+                    let told = &v["toolUseResult"];
+                    if r.entry.kind == "agent" {
+                        if let Some(m) = told["resolvedModel"].as_str() {
+                            r.entry.model = m.to_string();
+                        }
+                        if told["status"] == "async_launched" {
+                            text = "（裏で動き始めた。終わると、会話に知らせが出る）".to_string();
+                        }
+                    }
                     let shown = if images > 0 { pictures(images) } else { String::new() };
                     let all: Vec<&str> = [r.entry.detail.as_str(), text.trim(), &shown].into_iter().filter(|s| !s.is_empty()).collect();
                     let (detail, cut) = shorten(&all.join("\n\n"), MAX_DETAIL);
@@ -407,6 +426,13 @@ fn entries(raw: &[u8], start: u64, newest: bool) -> Vec<Row> {
         }
         let Some(id) = v["uuid"].as_str() else { continue };
         for (n, (mut e, call)) in new.into_iter().enumerate() {
+            if e.kind == "assistant" {
+                let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+                (e.model, e.effort) = (text(&v["message"]["model"]), text(&v["effort"]));
+                if e.model.starts_with('<') {
+                    e.model.clear(); // written by the program itself
+                }
+            }
             (e.id, e.turn, e.at) = (format!("{id}-{n}"), "all".to_string(), v["timestamp"].as_str().and_then(millis));
             let (text, cut) = shorten(&e.text, MAX_TEXT);
             let (detail, cut_too) = shorten(&e.detail, MAX_DETAIL);

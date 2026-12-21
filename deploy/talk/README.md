@@ -31,7 +31,7 @@ mcp-talk-admin enroll
 
 画面の「機器を追加」に出るコマンドを、その機器で実行する。止めるには、その機器で `mcp-node-agent talk disable` を実行する。
 
-## 「あなた待ち」から会話を開く
+## 「ベル」から会話を開く
 
 `/etc/mcp-gateway/gateway.env` に `GW_TALK_URL`（`/etc/mcp-talk/talk.env` の `TALK_ORIGIN` と同じ値）を足し、`mcp-gateway` を再起動する。
 

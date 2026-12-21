@@ -361,7 +361,7 @@ ntfy.sh への送信は、ntfy.sh 側の上限（§7.2）より低く抑える�
 
 | 画面 | 内容 |
 | :--- | :--- |
-| `/ui/attention` | あなた待ちの一覧と工程表。`?item=<id>` で 1 件の詳細を上に出す（ntfy の通知のリンク先）。`?hours=6\|24\|168` で工程表の期間を選ぶ |
+| `/ui/attention` | 画面の名前は「ベル」。あなた待ちの一覧と工程表。`?item=<id>` で 1 件の詳細を上に出す（ntfy の通知のリンク先）。`?hours=6\|24\|168` で工程表の期間を選ぶ |
 | `/ui/attention/history` | 出来事を新しい順に 50 件ずつ。詳細は `/ui/attention/event` |
 | `/ui/attention/devices` | 機器トークンと表示トークンの発行と失効 |
 | `/ui/attention/setup` | PC・ボードへの導入（§5.5） |
@@ -530,7 +530,7 @@ CREATE UNIQUE INDEX att_tokens_active_name ON att_tokens(kind, name) WHERE revok
 | `GW_ATTENTION_RETENTION_DAYS` | `90` | 履歴の保持日数 |
 | `GW_INTERNAL_URL` | `GW_INTERNAL_ADDR` から | ほかの機器から見た Internal Listener の URL。`GW_INTERNAL_ADDR` が全アドレスかループバックのときだけ必要 |
 | `GW_SETUP_DIR` | `/usr/local/share/mcp-gateway/setup` | 導入画面が配るファイルの置き場所 |
-| `GW_TALK_URL` | なし | `mcp-talk` の URL。設定すると「会話を開く」が出る（[07](./07-conversation.md) §7） |
+| `GW_TALK_URL` | なし | `mcp-talk` の URL。設定すると「Muxerdeck で会話を開く」が出る（[07](./07-conversation.md) §7） |
 | `NODE_NAME` | 空 | node agent のノード名。空ならフックの受け口を開かない |
 | `NODE_HOOK_ADDR` | `127.0.0.1:9801` | フック用リスナー。ループバック以外は起動エラー |
 | `NODE_CLIENTS_DIR` | 空 | フック対応表の上書き |

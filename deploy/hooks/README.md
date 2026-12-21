@@ -50,7 +50,7 @@ mcp-node-agent hooks remove     # やめるとき
 
 ## 配布物を更新する
 
-`deploy/setup/build.ps1` が、Linux 2 種類と Windows の実行ファイルを `bin/setup` に作ります。`deploy/rdk-x5/deploy.ps1` はこれを呼び、gateway の `GW_SETUP_DIR`（既定 `/usr/local/share/mcp-gateway/setup`）に置きます。各機器では、導入スクリプトをもう一度実行すると新しくなります。初回だけ、ビルドする PC で次を実行します。
+`deploy/setup/build.ps1` が、Linux 2 種類と Windows の実行ファイルを `bin/setup` に作ります。`deploy/rdk-x5/deploy.ps1` はこれを呼び、gateway の `GW_SETUP_DIR`（既定 `/usr/local/share/mcp-gateway/setup`）に置きます。各機器では、導入スクリプトをもう一度実行すると新しくなります。`bin/setup/version.txt` は配布中の版で、Muxerdeck（会話ページ）の設定画面が、各機器で動いている版と比べて「古い」と出すのに使います。手元の版は `mcp-node-agent version` で分かります。初回だけ、ビルドする PC で次を実行します。
 
 ```powershell
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl

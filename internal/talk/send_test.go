@@ -410,3 +410,32 @@ func TestAMessageMayWaitAndBeTakenBack(t *testing.T) {
 	}
 	w.queued("pyramid", 0)
 }
+
+func TestAMessageCanAskForAModel(t *testing.T) {
+	w, _, key := sender(t)
+	with := func(n int, model, effort string, busy bool) map[string]any {
+		m := message(n, "x")
+		m["model"], m["effort"], m["busy"] = model, effort, busy
+		return m
+	}
+	w.post(sendPath, with(1, "gpt-6.3-astra", "high", false))
+	if q := (<-w.poll(key)).out; q["model"] != "gpt-6.3-astra" || q["effort"] != "high" {
+		t.Error(q)
+	}
+	for what, m := range map[string]map[string]any{
+		"an option":             with(2, "--as-user", "", false),
+		"spaces":                with(2, "a b", "", false),
+		"too long":              with(2, strings.Repeat("a", 81), "", false),
+		"effort alone":          with(2, "", "high", false),
+		"odd effort":            with(2, "a", "High!", false),
+		"in the middle of work": with(2, "a", "", true),
+	} {
+		if st, _ := w.api("POST", sendPath, m); st != 400 {
+			t.Errorf("%s: %d", what, st)
+		}
+	}
+	// A message that waits is taken up by the app as it is.
+	if st, _ := w.api("POST", strings.Replace(sendPath, "/send", "/queue", 1), with(2, "a", "", false)); st != 400 {
+		t.Error("queue:", st)
+	}
+}

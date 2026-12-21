@@ -144,7 +144,7 @@ function Install-Agent {
         Write-Host 'mcp-node-agent を PATH に足しました。新しく開いたターミナルから、名前だけで使えます。'
     }
     Write-Host ''
-    Write-Host "終わりました。この PC は「$shown」として、Web UI の「あなた待ち」に出ます。" -ForegroundColor Green
+    Write-Host "終わりました。この PC は「$shown」として、Web UI の「ベル」に出ます。" -ForegroundColor Green
 }
 
 function Uninstall-Agent {

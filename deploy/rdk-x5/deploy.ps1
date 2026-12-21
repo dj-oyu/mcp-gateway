@@ -53,6 +53,7 @@ if (-not $SkipAgent) {
     scp $AgentService "${HostAlias}:/tmp/mcp-node-agent.service"
     scp (Join-Path $AgentSrcDir "Cargo.toml") "${HostAlias}:/tmp/mcp-node-agent-src/"
     scp (Join-Path $AgentSrcDir "Cargo.lock") "${HostAlias}:/tmp/mcp-node-agent-src/"
+    scp (Join-Path $AgentSrcDir "build.rs") "${HostAlias}:/tmp/mcp-node-agent-src/"
     scp (Join-Path $AgentSrcDir "src\*.rs") "${HostAlias}:/tmp/mcp-node-agent-src/src/"
     scp (Join-Path $AgentSrcDir "clients\*.json") "${HostAlias}:/tmp/mcp-node-agent-src/clients/"
 

@@ -29,7 +29,9 @@ fn asks_answers_and_stops_when_switched_off() {
     let (link, seen) = server(vec![(200, ask.clone()), (200, json!({}))]);
     let done = turn(&link, || true, |a, _| Ok(Reply::Json(json!([a.op, a.client, a.conversation]))));
     assert_eq!(done, Turn::Answered);
-    assert_eq!(seen.recv().unwrap(), ("/node/poll".to_string(), "Bearer K".to_string(), Value::Null));
+    assert_eq!(seen.recv().unwrap(), ("/node/poll".to_string(), "Bearer K".to_string(), json!({"build": BUILD})));
+    let (at, source) = BUILD.split_once('-').unwrap(); // as internal/talk/version.go reads it
+    assert!(at.len() == 10 && at.bytes().all(|b| b.is_ascii_digit()) && source.len() == 16, "{BUILD}");
     let (path, auth, body) = seen.recv().unwrap();
     assert_eq!((path.as_str(), auth.as_str()), ("/node/answer/A1", "Bearer K"));
     assert_eq!(body, json!({"ok": ["history", "codex", "c"]}));

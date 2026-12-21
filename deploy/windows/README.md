@@ -40,6 +40,8 @@ AI アプリの確認待ちを一覧に送るなら、`-NodeName <PC の名前>`
 - **起動時に名乗る**：スクリプト名、スクリプトと `mcp-node-agent.exe` の SHA-256、インストール元の mcp-gateway コミット（インストーラーが書く `runner.version`）をログ（`logs\run-YYYYMMDD.log`）とコンソールに出します。
 - **多重起動しない**：ランナーや `mcp-node-agent.exe` がすでに動いていれば、既定では何も止めません。対話コンソールでは `[y/N]` で確認し（60 秒で No）、タスク（`-NonInteractive`）ではログに書いて終了コード 3 で終わります。手動で引き継ぐときは `-Force` を付けます。
 - **broker は起動しない**：ランナーが動かすのは `mcp-node-agent` だけです。esp-device-broker などのローカル MCP サーバーは、それぞれのログオンタスクで起動します（esp-device-broker-mcp の `Install-BrokerServiceTask.ps1`）。node agent を止めても broker には影響しません。`-BrokerPort` を指定すると、その待ち受け状態をログに記録するだけです（`-BrokerExe` などは無視されます）。
+- **Codex の常駐サーバーを起こす**（任意）：`node-agent.env` に `NODE_CODEX_START=1` と書くと、ランナーの起動時に一度だけ `codex app-server daemon start` を実行します。このサーバーは再起動後に自動では立ち上がらず、止まっていると会話ページからその PC の Codex の会話を読めません。タスクの中からは常駐できないため、WMI に起動を頼みます。結果はログの `codex server:` の行に出ます。
+
 ## 3. MCP サーバーの追加・無効化・削除（無停止ホットリロード）
 
 ```powershell

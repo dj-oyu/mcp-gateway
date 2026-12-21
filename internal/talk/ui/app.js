@@ -24,7 +24,7 @@ let latest = version, acting = 0;
 
 function unsaved() {
   const fields = [...document.querySelectorAll('input, textarea')];
-  return acting > 0 || [...drafts.values()].some((t) => t.trim()) || !getSelection().isCollapsed
+  return acting > 0 || [...document.querySelectorAll('select')].some((s) => s.value) || [...drafts.values()].some((t) => t.trim()) || !getSelection().isCollapsed
     || fields.some((f) => f === document.activeElement || f.value !== f.defaultValue || f.checked !== f.defaultChecked);
 }
 
@@ -226,6 +226,17 @@ const events = {
   node_labelled: '機器の表示名',
 };
 
+// Which program a machine runs, next to the one that the gateway hands out.
+function versionOf(n) {
+  const v = n.version;
+  if (!v) return null;
+  const made = v.at ? `${when(v.at * 1000)} の版` : '版を名乗らない、前の版';
+  const old = v.state === 'old';
+  return el('div', { className: 'soft version' },
+    old ? el('span', { className: 'badge blocked', textContent: '古い' }) : null,
+    made + ({ same: '（配布中のものと同じ）', other: '（配布中のものと違います）' }[v.state] || ''));
+}
+
 async function settings() {
   const me = await call('GET', '/api/me');
   learn(me);
@@ -240,7 +251,8 @@ async function settings() {
         el('div', {},
           el('div', { textContent: labelOf(n.name) }),
           n.label ? el('div', { className: 'soft', textContent: n.name }) : null,
-          el('div', { className: 'soft', textContent: n.online ? 'つながっています' : '最後の接続: ' + when(n.seen_at) })),
+          el('div', { className: 'soft', textContent: n.online ? 'つながっています' : '最後の接続: ' + when(n.seen_at) }),
+          versionOf(n)),
         act(el('button', { className: 'quiet', textContent: '表示名', ariaLabel: `${labelOf(n.name)} の表示名を変える` }), async () => {
           const label = prompt(`「${n.name}」の表示名（空にすると元の名前に戻ります）`, n.label);
           if (label === null) return;
@@ -253,7 +265,9 @@ async function settings() {
           await settings();
         }))))
         : el('p', { className: 'soft', textContent: 'まだありません。' }),
-      el('label', {}, '追加する機器の名前（「あなた待ち」に出る名前と同じにします）', nodeName),
+      me.nodes.some((n) => n.version?.state === 'old')
+        ? el('p', { className: 'soft', textContent: '「古い」機器は、gateway の「導入」のスクリプトをその機器でもう一度実行すると、新しくなります。' }) : null,
+      el('label', {}, '追加する機器の名前（「ベル」に出る名前と同じにします）', nodeName),
       act(el('button', { className: 'quiet', textContent: '機器を追加' }), async () => {
         showCode(nodeCode, await api('POST', '/api/codes', { kind: 'node', node: nodeName.value.trim() }), 'その機器のターミナルで次を実行してください。「見つからない」と出たら、導入スクリプトをもう一度実行し、ターミナルを開き直してください。');
       }),
@@ -277,7 +291,7 @@ async function settings() {
       el('h2', { textContent: '最近の送信' }),
       me.sends.length ? el('ul', {}, ...me.sends.map((s) => el('li', {},
         el('div', {},
-          el('a', { href: `/c/${s.node}/${s.client}/${s.conversation}`, textContent: `${labelOf(s.node)} の ${apps[s.client] || s.client}` }),
+          el('a', { href: `/c/${s.node}/${s.client}/${s.conversation}`, textContent: `${labelOf(s.node)} の ${apps[s.client]?.name || s.client}` }),
           `: ${{ stop: '作業を止める', answer: '質問への答え', unqueue: '順番待ちの取り消し' }[s.op] || s.chars + ' 文字'}`,
           el('div', { className: 'soft', textContent: `${when(s.at)}／${s.by || '失効した端末'}／${outcomeOf(s)}` })))))
         : el('p', { className: 'soft', textContent: 'まだありません。文章そのものは、ここには残りません。' })),
@@ -296,7 +310,11 @@ async function settings() {
 // --- Conversations ---
 
 // What can be done from here besides reading and writing differs.
-const apps = { codex: { name: 'Codex', stops: true, rules: true, tellsOpen: true }, antigravity: { name: 'Antigravity' }, claude: { name: 'Claude', tellsOpen: true, elsewhere: true } };
+const apps = {
+  codex: { name: 'Codex', maker: 'OpenAI', stops: true, rules: true, tellsOpen: true },
+  claude: { name: 'Claude', maker: 'Anthropic', tellsOpen: true, elsewhere: true },
+  antigravity: { name: 'Antigravity', maker: 'Google' },
+};
 const states = { active: '作業中', blocked: '確認待ち', idle: '入力待ち' };
 // Without knowing what is open, every old conversation would seem to wait for an answer.
 const stateOf = (c) => (c.state === 'idle' && !apps[c.client]?.tellsOpen ? '' : c.state);
@@ -363,8 +381,18 @@ const few = 5; // past conversations shown before the button
 
 function makeList() {
   const links = new Map(), machines = new Map(); // by address; by name
-  let only = '', opened = false; // the machine picked at the top; all past conversations are shown
+  let only = '', maker = '', opened = false; // the machine and the maker picked at the top; all past conversations are shown
   const pick = el('div', { className: 'machines', role: 'group', ariaLabel: '表示する機器' });
+  const makers = el('div', { className: 'machines', role: 'group', ariaLabel: '表示する AI の会社' },
+    ...[...new Set(Object.values(apps).map((a) => a.maker))].map((name) => {
+      const button = el('button', { type: 'button', className: 'maker', textContent: name, ariaPressed: 'false' });
+      button.addEventListener('click', () => {
+        maker = maker === name ? '' : name; // pressed again: all of them
+        draw();
+      });
+      return button;
+    }));
+  const made = (client) => !maker || apps[client]?.maker === maker;
   const note = el('p', { className: 'soft' });
   const groups = [
     ['確認待ち', (c) => c.state === 'blocked'],
@@ -378,7 +406,7 @@ function makeList() {
   waiting.section.className = 'waiting';
   const picked = (m) => !only || m.name === only;
   const nextOf = (from) => (from.older ? from.olderNext : from.next);
-  const unread = (m) => (m.online ? Object.entries(m.from).filter(([, from]) => nextOf(from)) : []);
+  const unread = (m) => (m.online ? Object.entries(m.from).filter(([client, from]) => made(client) && nextOf(from)) : []);
   // One app that does not run is no news while another one answers.
   const sum = (m) => {
     const all = Object.values(m.from);
@@ -427,10 +455,12 @@ function makeList() {
     const m = shown.length === 1 ? shown[0] : null;
     if (m && !m.online) return [`${labelOf(m.name)} は今つながっていません。最後の接続: ${when(m.seen_at)}`];
     if (m?.why) return [`${labelOf(m.name)}: ${m.why}`];
-    if (m?.from.codex.why) return [`${labelOf(m.name)} の Codex: ${m.from.codex.why}`];
+    const client = Object.keys(apps).find((x) => maker && made(x)) || 'codex';
+    if (m?.from[client].why) return [`${labelOf(m.name)} の ${apps[client].name}: ${m.from[client].why}`];
     if (any) return [];
     if (shown.some((x) => x.online && !x.read)) return ['読み込み中…'];
     if (shown.every((x) => !x.online)) return ['つながっている機器がありません。'];
+    if (maker) return [`${maker} の会話がありません。`];
     return [shown.some((x) => x.online && x.why) ? '会話を読めない機器があります。「!」の付いた機器を選ぶと、理由が出ます。' : '会話がありません。'];
   };
   const draw = () => {
@@ -445,10 +475,10 @@ function makeList() {
     for (const [href, c] of [...found].sort(([, a], [, b]) => b.updated_at - a.updated_at)) {
       const g = groups.find((x) => x.has(c));
       if (g === waiting) counts.set(c.node, (counts.get(c.node) || 0) + 1); // these are never left out
-      else if (only && c.node !== only) continue;
-      const named = g === waiting || !only;
-      const where = c.folder || apps[c.client]?.name || c.client;
-      rows.get(g).push(() => rowOf(href, c, named ? `${labelOf(c.node)}　${where}` : where));
+      else if (only && c.node !== only || !made(c.client)) continue;
+      // Not said again in a list of its own.
+      const where = [g === waiting || !only ? labelOf(c.node) : '', g === waiting || !maker || !c.folder ? apps[c.client]?.name || c.client : '', c.folder];
+      rows.get(g).push(() => rowOf(href, c, where.filter(Boolean).join('　')));
     }
     const rest = opened ? 0 : Math.max(rows.get(past).length - few, 0);
     if (rest) rows.get(past).length = few;
@@ -466,8 +496,10 @@ function makeList() {
       m.chip.ariaPressed = String(only === m.name);
     }
     pick.hidden = all.length < 2;
+    makers.hidden = !all.length;
+    for (const b of makers.children) b.ariaPressed = String(b.textContent === maker);
     sync(pick, [everything, ...all.map((m) => m.chip)]);
-    note.replaceChildren(...noteOf(shown, rows.get(groups[1]).length + rows.get(past).length + (only ? 0 : rows.get(waiting).length)));
+    note.replaceChildren(...noteOf(shown, rows.get(groups[1]).length + rows.get(past).length + (only || maker ? 0 : rows.get(waiting).length)));
   };
   const unfold = el('button', { type: 'button', className: 'quiet wide', hidden: true });
   unfold.addEventListener('click', () => {
@@ -515,11 +547,11 @@ function makeList() {
     await Promise.race([reads, new Promise((done) => { setTimeout(done, 5000); })]);
     return 20;
   };
-  return { links, look, scroll: 0, parts: [pick, note, ...groups.map((g) => g.section), more] };
+  return { links, look, scroll: 0, parts: [pick, makers, note, ...groups.map((g) => g.section), more] };
 }
 
 async function list() {
-  bar('会話');
+  bar('Muxerdeck');
   if (!home) {
     home = makeList();
     status.textContent = '読み込み中…';
@@ -603,6 +635,7 @@ const outcome = (e) => {
   if (e.status === 'declined') return '断られた　';
   return e.status === 'failed' || e.exit ? `失敗${e.exit ? `（${e.exit}）` : ''}　` : '';
 };
+const writtenBy = (e) => [e.model, e.effort].filter(Boolean).join('・');
 const workLine = (e) => outcome(e) + (e.kind === 'command' ? '$ ' : '') + e.text.replace(/\s*\n\s*/g, ' / ');
 
 function drawEntry(path, e) {
@@ -611,9 +644,15 @@ function drawEntry(path, e) {
     const whole = [e.text, e.detail].filter(Boolean).join('\n\n');
     return el('details', { className: 'work' }, el('summary', { textContent: workLine(e) }), el('pre', { textContent: whole }), ...images);
   }
+  if (e.kind === 'agent') {
+    return el('details', { className: 'agent' },
+      el('summary', {}, el('span', { textContent: `${outcome(e)}サブエージェント　${e.text}` }), el('small', { textContent: writtenBy(e) || 'モデルは不明' })),
+      el('pre', { textContent: e.detail || '指示と結果は、この記録からは分かりません。' }), ...images);
+  }
   if (e.kind === 'notice') return el('p', { className: 'soft notice', textContent: e.text });
   return el('article', { className: e.kind },
     el('div', { className: 'soft', textContent: (e.kind === 'user' ? (e.web ? 'あなた（離れた端末から）' : 'あなた') : 'AI') + (e.at ? '　' + when(e.at) : '') }),
+    e.kind === 'assistant' && e.model ? el('div', { className: 'soft by', textContent: writtenBy(e) }) : null,
     e.kind === 'user' ? el('div', { className: 'text plain', textContent: e.text }) : rich(e.text), ...images);
 }
 
@@ -734,6 +773,59 @@ function questionBox(path, { submit, tell }, now) {
   return { box, show };
 }
 
+// Picks the model for the next message. What is offered comes from the app on that machine.
+function modelPicker(path) {
+  const pick = (name) => {
+    const s = el('select');
+    s.setAttribute('aria-label', name);
+    return s;
+  };
+  const model = pick('モデル'), effort = pick('effort');
+  const box = el('div', { className: 'picks', hidden: true }, model, effort);
+  let offered = [], now = {}, askedFor = '', drawn = '';
+  const option = (value, textContent) => el('option', { value, textContent });
+  const drawEfforts = () => {
+    const m = offered.find((x) => x.id === (model.value || now.model));
+    const asIs = model.value ? [] : [option('', `effort: ${now.effort || 'そのまま'}`)];
+    effort.replaceChildren(...asIs, ...(m?.efforts || []).filter((e) => model.value || e !== now.effort).map((e) => option(e, model.value ? `effort: ${e}` : e)));
+    if (model.value) effort.value = m.efforts.includes(now.effort) ? now.effort : m.effort;
+    effort.hidden = !m?.efforts.length;
+  };
+  const draw = () => {
+    const name = offered.find((x) => x.id === now.model)?.name || now.model;
+    model.replaceChildren(option('', `モデル: ${name || 'そのまま'}`), ...offered.filter((x) => x.id !== now.model).map((x) => option(x.id, x.name)));
+    drawEfforts();
+  };
+  model.addEventListener('change', drawEfforts);
+  return {
+    box,
+    // Empty: as it is.
+    get: () => {
+      if (box.hidden || !model.value && !effort.value) return {};
+      return { model: model.value || now.model, ...(effort.value ? { effort: effort.value } : {}) };
+    },
+    clear: () => {
+      model.value = '';
+      drawEfforts();
+    },
+    show: async (c, turn, can) => {
+      box.hidden = !can || !offered.length;
+      if (!can) return;
+      now = { model: c.model || '', effort: c.effort || '' };
+      if (askedFor !== turn && !offered.length) {
+        askedFor = turn;
+        // A node agent from before this says no, and then there is nothing to pick.
+        offered = await call('GET', path + '/models').catch(() => null) || [];
+        box.hidden = !offered.length;
+      }
+      const same = JSON.stringify([offered, now]);
+      if (same === drawn || model.value || effort.value) return; // what was picked stays
+      drawn = same;
+      draw();
+    },
+  };
+}
+
 // The box below a conversation. `now` tells what is on the screen: what is sent belongs to that.
 function replyBox(path, app, now) {
   const here = location.pathname;
@@ -742,6 +834,7 @@ function replyBox(path, app, now) {
   const told = el('p', { className: 'told' }), rules = el('p', { className: 'soft rules' });
   told.setAttribute('role', 'status');
   let pending = null, rulesFor = '';
+  const models = modelPicker(path);
 
   const fit = () => {
     box.style.height = 'auto';
@@ -776,8 +869,10 @@ function replyBox(path, app, now) {
       return;
     }
     // The same text after a failure is the same message, so that it cannot arrive twice.
-    if (pending?.body.text !== text) {
-      pending = { op: state === 'closed' ? 'queue' : 'send', body: { id: newId(), text, seen: turn, busy: state === 'active' } };
+    const op = state === 'closed' ? 'queue' : 'send', picked = op === 'send' && state === 'idle' ? models.get() : {};
+    const same = JSON.stringify([text, picked]);
+    if (pending?.same !== same) {
+      pending = { same, op, body: { id: newId(), text, seen: turn, busy: state === 'active', ...picked } };
     }
     const pressed = performance.now();
     const result = await submit(pending.op, pending.body);
@@ -785,6 +880,7 @@ function replyBox(path, app, now) {
     if (result !== 'submitted') return;
     drafts.delete(here);
     box.value = '';
+    models.clear();
     fit();
     if (touched > pressed) return;
     follow(8000); // until it is in the conversation
@@ -806,7 +902,7 @@ function replyBox(path, app, now) {
   box.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) send.click();
   });
-  reply.replaceChildren(told, rules, el('div', { className: 'write' }, box, send), stop);
+  reply.replaceChildren(told, rules, models.box, el('div', { className: 'write' }, box, send), stop);
 
   const show = (c, turn) => {
     const writes = !!turn && (c.can_queue || c.can_reply && ['idle', 'active'].includes(c.state)), works = !!app.stops && (c.state === 'active' || c.state === 'blocked');
@@ -814,10 +910,12 @@ function replyBox(path, app, now) {
     reply.hidden = !writes && !works;
     box.parentNode.hidden = rules.hidden = !writes;
     stop.hidden = !works;
+    models.show(c, turn, writes && !c.can_queue && c.state === 'idle');
     send.textContent = c.state === 'active' ? '追加' : '送る';
     if (first && !reply.hidden) fit();
     if (c.can_queue || !app.rules) {
-      rules.textContent = 'AI に許可されていることは、ここからは分かりません。その会話の設定のまま動きます。';
+      rules.textContent = 'AI に許可されていることは、ここからは分かりません。その会話の設定のまま動きます。'
+        + (c.can_queue ? '順番待ちの文章では、モデルを変えられません。' : '');
       rules.classList.add('warn');
       rulesFor = '';
       return;

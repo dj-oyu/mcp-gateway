@@ -7,7 +7,8 @@ use crate::claude::Claude;
 use crate::codex::{Codex, Seen};
 use crate::hook::{door_file, home_dir};
 use crate::http1::{HttpResponse, parse_http_url, send_http_request};
-use crate::talk::{Answer, Image, Problem};
+use crate::rollout::Models;
+use crate::talk::{Answer, Image, Pick, Problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -22,6 +23,8 @@ const CALL: Duration = Duration::from_secs(20);
 /// A message that could not be carried out by then is out of date.
 const HOLD: Duration = Duration::from_secs(10);
 const LEDGER: usize = 1000;
+/// Told to the server with every call, which compares it with what it hands out (build.rs).
+pub const BUILD: &str = env!("AGENT_BUILD");
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Link {
@@ -45,6 +48,8 @@ struct Ask {
     text: String,
     busy: bool,
     answers: Vec<Answer>,
+    model: String,
+    effort: String,
 }
 
 #[derive(Debug)]
@@ -155,6 +160,7 @@ struct Apps {
     codex: Option<Codex>,
     antigravity: Antigravity,
     claude: Claude,
+    models: Models,
 }
 
 impl Apps {
@@ -181,9 +187,16 @@ impl Apps {
         }
         let (cursor, since, id) = (given(&ask.cursor), given(&ask.since), ask.conversation.as_str());
         let json = |v: serde_json::Result<Value>| v.map(Reply::Json).map_err(|e| Problem::Refused(e.to_string()));
+        let pick = Pick { model: &ask.model, effort: &ask.effort };
+        let picked = format!("離れた端末から、モデルを {} に変えて文章を送りました", [pick.model, pick.effort].join(" ").trim());
         match (ask.client.as_str(), ask.op.as_str()) {
             ("codex", "conversations") => json(serde_json::to_value(self.codex(|c| c.conversations(cursor, &home_dir()))?)),
-            ("codex", "history") => json(serde_json::to_value(self.codex(|c| c.history(id, cursor, since, &home_dir()))?)),
+            ("codex", "history") => {
+                let mut page = self.codex(|c| c.history(id, cursor, since, &home_dir()))?;
+                self.models.note(id, &mut page);
+                json(serde_json::to_value(page))
+            }
+            ("codex", "models") => json(serde_json::to_value(self.codex(Codex::models)?)),
             ("codex", "image") => self.codex(|c| c.image(id, &ask.turn, &ask.item, ask.n)).map(Reply::Image),
             ("codex", "rules") => json(serde_json::to_value(self.codex(|c| c.rules(id))?)),
             ("codex", "question") => json(serde_json::to_value(self.codex(|c| c.question(id))?)),
@@ -196,7 +209,7 @@ impl Apps {
                     "queue" => c.queue(&seen, &ask.text, &ask.id, &go),
                     "unqueue" => c.unqueue(id, &ask.item, &go),
                     "answer" => c.answer(&seen, &ask.item, &ask.answers, &ask.id, &go),
-                    _ => c.reply(&seen, &ask.text, &ask.id, &go),
+                    _ => c.reply(&seen, &ask.text, &pick, &ask.id, &go),
                 })?;
                 // Told by this machine, so that a server in the wrong hands cannot hide it.
                 tell(id, "Web からの返信", match ask.op.as_str() {
@@ -204,18 +217,20 @@ impl Apps {
                     "answer" => "離れた端末から、Codex の質問に答えました",
                     "queue" => "離れた端末から、Codex の会話の順番待ちに文章を入れました",
                     "unqueue" => "離れた端末から、Codex の順番待ちの文章を取り消しました",
+                    _ if !pick.model.is_empty() => &picked,
                     _ => "離れた端末から、Codex の会話に文章を送りました",
                 });
                 json(serde_json::to_value(sent))
             }
             ("antigravity", "conversations") => json(serde_json::to_value(self.antigravity.conversations(cursor)?)),
             ("antigravity", "history") => json(serde_json::to_value(self.antigravity.history(id, cursor, since)?)),
+            ("antigravity", "models") => json(serde_json::to_value(self.antigravity.models())),
             ("antigravity", "question") => Ok(Reply::Json(Value::Null)), // only the screen of the app can answer
             ("antigravity", "send") => {
                 let seen = Seen { conversation: id, turn: &ask.turn, busy: ask.busy };
                 let go = || last_word(enabled(), received.elapsed(), &link_file().with_file_name("talk-sent.txt"), &ask.id);
-                let sent = self.antigravity.reply(&seen, &ask.text, &go)?;
-                tell(id, "Web からの返信", "離れた端末から、Antigravity の会話に文章を送りました");
+                let sent = self.antigravity.reply(&seen, &ask.text, &pick, &go)?;
+                tell(id, "Web からの返信", if pick.model.is_empty() { "離れた端末から、Antigravity の会話に文章を送りました" } else { &picked });
                 json(serde_json::to_value(sent))
             }
             ("claude", "conversations") => json(serde_json::to_value(self.claude.conversations(cursor)?)),
@@ -245,7 +260,7 @@ enum Turn {
 
 /// One call to the server, and at most one answer. `enabled` is asked again before anything is done.
 fn turn(link: &Link, enabled: impl Fn() -> bool, answer: impl FnOnce(&Ask, &dyn Fn() -> bool) -> Result<Reply, Problem>) -> Turn {
-    let r = match post(link, "/node/poll", b"", POLL) {
+    let r = match post(link, "/node/poll", json!({"build": BUILD}).to_string().as_bytes(), POLL) {
         Ok(r) => r,
         Err(e) => return Turn::Failed(e.to_string()),
     };
@@ -298,7 +313,7 @@ pub fn start() {
                 Turn::Answered => failures = 0,
                 Turn::Quiet => {
                     failures = 0;
-                    apps = Apps::default();
+                    apps.codex = None; // what was read of the records stays
                 }
                 Turn::Removed => {
                     eprintln!("mcp-node-agent: talk: {} no longer knows this machine, run `talk enable` again", l.server);

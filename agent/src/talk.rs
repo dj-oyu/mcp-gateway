@@ -28,6 +28,9 @@ pub struct Page<T> {
     /// Messages that wait for their turn. Only with the newest entries.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<Waiting>,
+    /// The file behind it, where the models are read from. It never leaves this machine.
+    #[serde(skip)]
+    pub record: Option<String>,
 }
 
 /// A message that the app takes up by itself when the conversation is open there and at rest.
@@ -63,7 +66,45 @@ pub struct Conversation {
     /// Where it can be answered instead, in a page of the app's own.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
+    /// What a message would be answered with if nothing else is picked. Empty if unknown.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
     pub updated_at: i64,
+}
+
+/// A model that a message can ask for.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+    /// The effort that the app would take.
+    pub effort: String,
+}
+
+/// The model and effort for a message, and for what follows it. Empty: as it is.
+pub struct Pick<'a> {
+    pub model: &'a str,
+    pub effort: &'a str,
+}
+
+impl Pick<'_> {
+    /// Only what the app offers itself can be picked, and only where a new turn begins.
+    pub fn check(&self, busy: bool, offered: impl FnOnce() -> Result<Vec<Model>, Problem>) -> Result<(), Problem> {
+        if self.model.is_empty() && self.effort.is_empty() {
+            return Ok(());
+        }
+        if busy {
+            return Err(Problem::Refused("作業中は、モデルを変えられません".to_string()));
+        }
+        let fits = |m: &Model| m.id == self.model && (self.effort.is_empty() || m.efforts.iter().any(|e| e == self.effort));
+        if !offered()?.iter().any(fits) {
+            return Err(Problem::Refused("このモデルか effort は選べません。画面を読み直してください".to_string()));
+        }
+        Ok(())
+    }
 }
 
 /// What the AI wants to hear.
@@ -127,7 +168,7 @@ pub struct Rules {
 pub struct Entry {
     pub id: String,
     pub turn: String,
-    /// "user" | "assistant" | "command" | "file_change" | "tool" | "notice"
+    /// "user" | "assistant" | "command" | "file_change" | "tool" | "agent" (a sub-agent was called) | "notice"
     pub kind: &'static str,
     /// Milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +193,11 @@ pub struct Entry {
     /// Sent from another device, not typed at the terminal.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub web: bool,
+    /// Who wrote it, or the sub-agent that was called.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
 }
 
 fn is_zero(n: &usize) -> bool {

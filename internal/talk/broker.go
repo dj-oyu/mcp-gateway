@@ -24,7 +24,7 @@ var (
 // request is what a machine is asked to do. The machine decides by itself whether it does it.
 type request struct {
 	ID     string `json:"id"`
-	Op     string `json:"op"` // "conversations" | "history" | "image" | "rules" | "question" | "send" | "stop" | "answer" | "queue" | "unqueue"
+	Op     string `json:"op"` // "conversations" | "history" | "image" | "rules" | "question" | "models" | "send" | "stop" | "answer" | "queue" | "unqueue"
 	Client string `json:"client"`
 	Conv   string `json:"conversation,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
@@ -33,7 +33,9 @@ type request struct {
 	Item   string `json:"item,omitempty"`
 	N      int    `json:"n,omitempty"` // which picture of the item
 	Text   string `json:"text,omitempty"`
-	Busy   bool   `json:"busy,omitempty"` // the sender saw the app at work
+	Busy   bool   `json:"busy,omitempty"`  // the sender saw the app at work
+	Model  string `json:"model,omitempty"` // for this message and what follows it, if not as it is
+	Effort string `json:"effort,omitempty"`
 
 	Answers []said `json:"answers,omitempty"`
 
@@ -65,6 +67,7 @@ type line struct {
 	asked map[string]*request
 	wake  chan struct{} // closed when there is something new
 	seen  time.Time
+	build string // what the machine says it runs, "" if it does not say
 }
 
 func (l *line) ring() {
@@ -81,6 +84,34 @@ type broker struct {
 
 func newBroker(now func() time.Time) *broker {
 	return &broker{lines: map[string]*line{}, now: now}
+}
+
+// runs notes what a machine that calls in says it runs.
+func (b *broker) runs(name, build string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.line(name).build = build
+}
+
+// build is false for a machine that has not called since the start.
+func (b *broker) build(name string) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l := b.lines[name]
+	if l == nil {
+		return "", false
+	}
+	return l.build, true
+}
+
+// line is called with the lock held.
+func (b *broker) line(name string) *line {
+	l := b.lines[name]
+	if l == nil {
+		l = &line{asked: map[string]*request{}, wake: make(chan struct{})}
+		b.lines[name] = l
+	}
+	return l
 }
 
 func (b *broker) online(name string) bool {
@@ -151,8 +182,7 @@ func (b *broker) next(ctx context.Context, name string) *request {
 		b.mu.Lock()
 		l := b.lines[name]
 		if l == nil && first {
-			l = &line{asked: map[string]*request{}, wake: make(chan struct{})}
-			b.lines[name] = l
+			l = b.line(name)
 		}
 		if l == nil { // dropped while it waited
 			b.mu.Unlock()

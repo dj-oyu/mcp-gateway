@@ -415,7 +415,7 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
 <body>
 <header>
   <h1>MCP Gateway Console</h1>
-  {{if .Attention}}<a class="btn" href="/ui/attention">あなた待ち</a>{{end}}
+  {{if .Attention}}<a class="btn" href="/ui/attention">ベル</a>{{end}}
   <form method="post" action="/ui/logout">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <button class="btn" type="submit">Sign out</button>

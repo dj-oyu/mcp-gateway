@@ -144,7 +144,11 @@ fn every_kind_of_item() {
         (json!({"type": "dynamicToolCall", "namespace": null, "tool": "t", "status": "failed"}), "tool failed [t] []"),
         (json!({"type": "collabAgentToolCall", "tool": "spawn", "status": "completed", "prompt": "やって"}),
             "tool completed [サブエージェント: spawn] [やって]"),
-        (json!({"type": "subAgentActivity", "kind": "started", "agentPath": "/x"}), "tool  [サブエージェント: started] []"),
+        (json!({"type": "subAgentActivity", "kind": "started", "agentPath": "/x"}), "agent  [x] []"),
+        (json!({"type": "subAgentActivity", "kind": "started", "agentPath": "/root/reviewer", "model": "small", "reasoningEffort": "low"}), "agent  [reviewer] [] by small low"),
+        (json!({"type": "subAgentActivity", "kind": "completed", "agentPath": "/root/reviewer"}), "tool  [サブエージェント reviewer: 終わった] []"),
+        (json!({"type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed", "prompt": "調べて\n全部", "model": "small"}), "agent completed [調べて] [調べて\n全部] by small "),
+        (json!({"type": "collabAgentToolCall", "tool": "wait", "status": "completed"}), "tool completed [サブエージェント: 終わるのを待つ] []"),
         (json!({"type": "imageView", "path": "/SECRET/p.png"}), "tool  [画像を見た: p.png] [] images=1"),
         (json!({"type": "imageGeneration", "status": "completed", "savedPath": "/x/y.png"}), "tool completed [画像を作った] [] images=1"),
         (json!({"type": "imageGeneration", "status": "failed", "savedPath": null}), "tool failed [画像を作った] []"),
@@ -161,6 +165,9 @@ fn every_kind_of_item() {
         }
         if e.images > 0 {
             got += &format!(" images={}", e.images);
+        }
+        if !e.model.is_empty() {
+            got += &format!(" by {} {}", e.model, e.effort);
         }
         assert_eq!(got, want);
     }
@@ -297,12 +304,12 @@ fn a_reply_carries_the_text_and_nothing_else() {
     let input = json!([{"type": "text", "text": text, "text_elements": []}]);
 
     let (mut c, seen) = open(json!({"type": "idle"}));
-    assert!(sent(c.reply(&at("t2", false), text, "K1", &|| Ok(()))));
+    assert!(sent(c.reply(&at("t2", false), text, &Pick { model: "", effort: "" }, "K1", &|| Ok(()))));
     let last = seen.lock().unwrap().last().unwrap().clone();
     assert_eq!((&last["method"], &last["params"]), (&json!("turn/start"), &json!({"threadId": "a", "input": input, "clientUserMessageId": "web-K1"})));
 
     let (mut c, seen) = open(json!({"type": "active", "activeFlags": []}));
-    assert!(sent(c.reply(&at("t2", true), text, "K2", &|| Ok(()))));
+    assert!(sent(c.reply(&at("t2", true), text, &Pick { model: "", effort: "" }, "K2", &|| Ok(()))));
     let last = seen.lock().unwrap().last().unwrap().clone();
     assert_eq!((&last["method"], &last["params"]), (&json!("turn/steer"), &json!({"threadId": "a", "input": input, "clientUserMessageId": "web-K2", "expectedTurnId": "t2"})));
     assert!(sent(c.stop(&at("t2", true), &|| Ok(()))));
@@ -333,7 +340,7 @@ fn nothing_is_sent_unless_everything_is_as_the_sender_saw_it() {
     ] {
         let (mut c, seen) = open(status);
         let asked = std::cell::Cell::new(false);
-        let r = c.reply(&at(turn, busy), text, "K", &|| {
+        let r = c.reply(&at(turn, busy), text, &Pick { model: "", effort: "" }, "K", &|| {
             asked.set(true);
             Ok(())
         });
@@ -349,7 +356,7 @@ fn nothing_is_sent_unless_everything_is_as_the_sender_saw_it() {
     // The last word before the call is with `go`.
     let (mut c, seen) = open(active());
     let no = || Err(Problem::Refused("no".to_string()));
-    assert!(c.reply(&at("t2", true), "x", "K", &no).is_err() && c.stop(&at("t2", true), &no).is_err() && !changes(&seen));
+    assert!(c.reply(&at("t2", true), "x", &Pick { model: "", effort: "" }, "K", &no).is_err() && c.stop(&at("t2", true), &no).is_err() && !changes(&seen));
 }
 
 #[test]
@@ -360,7 +367,7 @@ fn without_an_answer_it_may_have_been_sent() {
         Some("turn/start") => vec![json!("hang up")],
         _ => reply(m, json!({})),
     });
-    assert_eq!(c.reply(&at("t2", false), "x", "K", &|| Ok(())).ok().unwrap().outcome, "unknown");
+    assert_eq!(c.reply(&at("t2", false), "x", &Pick { model: "", effort: "" }, "K", &|| Ok(())).ok().unwrap().outcome, "unknown");
     assert_eq!(methods(&seen).iter().filter(|m| *m == "turn/start").count(), 1);
     // Refused by Codex itself: it was not.
     let (mut c, _) = serve(|m| match m["method"].as_str() {
@@ -369,7 +376,7 @@ fn without_an_answer_it_may_have_been_sent() {
         Some("turn/start") => vec![json!({"id": m["id"], "error": {"message": "thread not found"}})],
         _ => reply(m, json!({})),
     });
-    assert!(matches!(c.reply(&at("t2", false), "x", "K", &|| Ok(())), Err(Problem::Refused(_))));
+    assert!(matches!(c.reply(&at("t2", false), "x", &Pick { model: "", effort: "" }, "K", &|| Ok(())), Err(Problem::Refused(_))));
 }
 
 #[test]
@@ -649,4 +656,44 @@ fn only_our_own_message_is_taken_back() {
     }
     let (mut c, _) = elsewhere(gone(), true, false);
     assert!(matches!(c.unqueue("c1", "q1", &|| Ok(())), Err(Problem::Refused(_))), "it began in between");
+}
+
+#[test]
+fn another_model_can_be_asked_for_where_a_turn_begins() {
+    let with_models = |status: Value| serve(move |m| match m["method"].as_str() {
+        Some("thread/read") => reply(m, json!({"thread": {"id": "a", "status": status, "model": "big", "reasoningEffort": "high", "path": "/r.jsonl"}})),
+        Some("thread/turns/list") => reply(m, json!({"data": [{"id": "t2"}]})),
+        Some("model/list") => reply(m, json!({"data": [
+            {"id": "x", "model": "big", "displayName": "Big", "hidden": false, "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium", "description": ""}, {"reasoningEffort": "high", "description": ""}]},
+            {"id": "y", "model": "secret", "displayName": "Hidden", "hidden": true, "defaultReasoningEffort": "low", "supportedReasoningEfforts": []},
+        ]})),
+        Some("thread/items/list" | "thread/queue/list") => reply(m, json!({"data": []})),
+        _ => reply(m, json!({})),
+    });
+    let (mut c, _) = with_models(json!({"type": "idle"}));
+    let efforts = vec!["medium".to_string(), "high".to_string()];
+    assert_eq!(c.models().unwrap(), [Model { id: "big".into(), name: "Big".into(), efforts, effort: "medium".into() }]);
+    let page = c.history("a", None, None, "").unwrap();
+    assert_eq!(page.record.as_deref(), Some("/r.jsonl"));
+    let said = serde_json::to_value(&page).unwrap();
+    assert_eq!((&said["conversation"]["model"], &said["conversation"]["effort"], &said["record"]), (&json!("big"), &json!("high"), &Value::Null));
+
+    for (model, effort, busy, fine) in [
+        ("big", "high", false, true), ("big", "", false, true),
+        ("big", "low", false, false), ("secret", "", false, false), ("other", "", false, false), ("", "high", false, false), ("big", "high", true, false),
+    ] {
+        let (mut c, seen) = with_models(if busy { json!({"type": "active", "activeFlags": []}) } else { json!({"type": "idle"}) });
+        let asked = std::cell::Cell::new(false);
+        let r = c.reply(&at("t2", busy), "x", &Pick { model, effort }, "K", &|| {
+            asked.set(true);
+            Ok(())
+        });
+        assert_eq!((r.is_ok(), asked.get()), (fine, fine), "{model} {effort} {busy}");
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert_eq!(last["method"].as_str().unwrap().starts_with("turn/st"), fine);
+        if fine {
+            assert_eq!((last["params"]["model"].as_str(), last["params"]["effort"].as_str()), (Some(model), Some(effort).filter(|e| !e.is_empty())));
+        }
+    }
 }

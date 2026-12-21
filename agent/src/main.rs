@@ -8,6 +8,7 @@ mod config;
 mod hook;
 mod http1;
 mod stdio;
+mod rollout;
 mod talk;
 mod talk_link;
 mod ws;
@@ -22,6 +23,10 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "version") {
+        println!("{}", talk_link::BUILD);
+        return;
+    }
     if args.first().is_some_and(|a| a == "hook") {
         hook::run(&args[1..]);
     }

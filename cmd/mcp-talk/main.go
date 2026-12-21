@@ -56,6 +56,7 @@ func run(args []string) error {
 		User:    os.Getenv("TALK_USER"),
 		NodeURL: env("TALK_NODE_URL", "http://"+nodes),
 		DB:      env("TALK_DB", "/var/lib/mcp-talk/talk.db"),
+		Setup:   env("TALK_SETUP_DIR", "/usr/local/share/mcp-gateway/setup"),
 	})
 	if err != nil {
 		return err

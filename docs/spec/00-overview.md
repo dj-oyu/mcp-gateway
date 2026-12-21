@@ -71,7 +71,7 @@ mcp-gateway/
 | `GW_ALLOWED_GOOGLE_SUB` | ✓ | — | 許可する単一 Google アカウントの `sub` 値 |
 | `GW_INTERNAL_TOKEN` | | `""` | Internal API 用の任意 Bearer トークン（設定時は検証必須） |
 | `GW_INTERNAL_URL` / `GW_SETUP_DIR` | | `GW_INTERNAL_ADDR` から / `/usr/local/share/mcp-gateway/setup` | 機器への導入画面で使う（[06](./06-attention.md) §5.5） |
-| `GW_TALK_URL` | | — | 「あなた待ち」から会話を開くリンク先（[07](./07-conversation.md) §7） |
+| `GW_TALK_URL` | | — | 「ベル」から会話を開くリンク先（[07](./07-conversation.md) §7） |
 | `GW_PROBE_TIMEOUT_SEC` | | `5` | バックエンドへの `initialize` / `tools/list` タイムアウト秒 |
 | `GW_JOB_RETENTION_SEC` | | `3600` | 完了済み非同期ジョブの保持期間（秒） |
 | `GW_ATTENTION_RETENTION_DAYS` | | `90` | 通知履歴の保持日数（[06](./06-attention.md)） |

@@ -248,7 +248,7 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request, sess st
 	}
 	v.Timeline = buildTimeline(sources, marks, now, hours, s.attentionStale)
 
-	title := "あなた待ち"
+	title := "ベル"
 	if len(items) > 0 {
 		title = fmt.Sprintf("(%d) %s", len(items), title)
 	}

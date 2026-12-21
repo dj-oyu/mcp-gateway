@@ -92,8 +92,8 @@ a { color: var(--main); }
 .badge.active { color: var(--main); }
 .badge.blocked { color: var(--wait); font-weight: 600; }
 .machines { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1rem; }
-.machine { display: flex; align-items: center; gap: .5rem; max-width: 100%; padding: .25rem 1rem; border-color: var(--line); border-radius: 999px; background: var(--card); color: var(--ink); font-size: .875rem; }
-.machine[aria-pressed=true] { border-color: var(--main); background: var(--main); color: var(--on-main); }
+.machine, .maker { display: flex; align-items: center; gap: .5rem; max-width: 100%; padding: .25rem 1rem; border-color: var(--line); border-radius: 999px; background: var(--card); color: var(--ink); font-size: .875rem; }
+:is(.machine, .maker)[aria-pressed=true] { border-color: var(--main); background: var(--main); color: var(--on-main); }
 .dot { flex: none; width: .625rem; height: .625rem; border: 2px solid var(--main); border-radius: 50%; background: var(--main); }
 .dot.off { border-color: var(--soft); background: none; }
 .dot.fault { width: auto; height: auto; border: 0; background: none; color: var(--bad); font-weight: 700; line-height: 1; }
@@ -125,6 +125,14 @@ details:not(.card) { border-left: 3px solid var(--line); padding-left: .75rem; }
 .card[open] { padding-bottom: 1rem; }
 details details { margin-top: .25rem; }
 summary { min-height: 44px; padding: .6rem 0; color: var(--soft); font-size: .875rem; line-height: 1.6; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+summary > small { display: block; overflow: hidden; text-overflow: ellipsis; }
+.agent:not(.card) { border-color: var(--main); }
+.agent > summary { color: var(--ink); }
+.agent small { color: var(--soft); font-size: .8125rem; }
+.by { margin: -.15rem 0 .25rem; font-size: .8125rem; }
+.picks { display: flex; gap: .5rem; margin: 0 0 .5rem; }
+select { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0 .5rem; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 10px; text-overflow: ellipsis; }
+select + select { flex-grow: .7; }
 details pre { max-height: 60vh; overflow: auto; font-size: .8125rem; }
 .picture { min-height: 8rem; margin: .5rem 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .picture img { display: block; max-width: 100%; max-height: 80vh; }

@@ -26,9 +26,9 @@ fn a_record_becomes_entries() {
         + &line(4, "GENERIC", json!({"content": "Created At: x\nok"}))
         + "not json\n"
         + &line(5, "SOMETHING_NEW", json!({"content": "?"}))
-        + &line(6, "PLANNER_RESPONSE", json!({"content": "直しました"}))
+        + &line(6, "PLANNER_RESPONSE", json!({"content": "直しました", "model": "gemini-x-high"}))
         + &asked(7, "次")
-        + &line(8, "PLANNER_RESPONSE", json!({"tool_calls": [{"name": "run_command", "args": {"CommandLine": "sleep"}}]}));
+        + &line(8, "PLANNER_RESPONSE", json!({"tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "\"self\"", "Role": "\"調査\"", "Prompt": "\"調べて\"", "Model": "\"flash\""}}, {"name": "run_command", "args": {"CommandLine": "sleep"}}]}));
     let all = entries(&raw);
     let seen: Vec<_> = all.iter().map(|e| (e.id.as_str(), e.turn.as_str(), e.kind, e.text.as_str(), e.status.as_str())).collect();
     assert_eq!(seen, [
@@ -38,9 +38,11 @@ fn a_record_becomes_entries() {
         ("1-2", "0", "file_change", "a.css", "completed"),
         ("6-0", "0", "assistant", "直しました", ""),
         ("7-0", "7", "user", "次", ""),
-        ("8-0", "7", "command", "sleep", "inProgress"),
+        ("8-0", "7", "agent", "self: 調査", "inProgress"),
+        ("8-1", "7", "command", "sleep", "inProgress"),
     ]);
     assert_eq!((all[2].detail.as_str(), all[2].exit, all[3].detail.as_str()), ("failed", Some(1), "- 1\n+ 2\n\nok"));
+    assert_eq!((all[4].model.as_str(), all[6].model.as_str(), all[6].detail.as_str()), ("gemini-x-high", "flash", "調べて"));
     let shown = serde_json::to_string(&all).unwrap();
     assert!(!shown.contains("secret") && !shown.contains("hidden") && !shown.contains("internal"));
     // A call whose result never came does not run for ever.
@@ -160,7 +162,7 @@ fn a_reply_needs_the_conversation_that_was_seen() {
     let w = world("/no/such/program");
     let went = Cell::new(0);
     let send = |turn: &str, busy: bool| {
-        w.app.reply(&Seen { conversation: ID, turn, busy }, "-x \"y\"\n次", &|| {
+        w.app.reply(&Seen { conversation: ID, turn, busy }, "-x \"y\"\n次", &Pick { model: "", effort: "" }, &|| {
             went.set(went.get() + 1);
             Ok(())
         })
@@ -177,7 +179,7 @@ fn a_reply_needs_the_conversation_that_was_seen() {
     *w.state.lock().unwrap() = "RUN_STATE_IDLE";
     assert!(matches!(send("0", false), Err(Problem::Refused(_))));
     assert_eq!(went.get(), 1);
-    let stopped = w.app.reply(&Seen { conversation: ID, turn: "0", busy: false }, "x", &|| Err(refused("off")));
+    let stopped = w.app.reply(&Seen { conversation: ID, turn: "0", busy: false }, "x", &Pick { model: "", effort: "" }, &|| Err(refused("off")));
     assert!(stopped.is_err());
 }
 
@@ -185,7 +187,7 @@ fn a_reply_needs_the_conversation_that_was_seen() {
 fn a_failure_of_the_app_is_not_taken_for_a_refusal() {
     // This test program does not know the option "--as-user", and fails.
     let w = world(&std::env::current_exe().unwrap().display().to_string());
-    let sent = w.app.reply(&Seen { conversation: ID, turn: "0", busy: false }, "x", &|| Ok(())).unwrap();
+    let sent = w.app.reply(&Seen { conversation: ID, turn: "0", busy: false }, "x", &Pick { model: "", effort: "" }, &|| Ok(())).unwrap();
     assert_eq!(sent.outcome, "unknown");
 }
 
@@ -204,4 +206,54 @@ fn the_sidecar_is_put_where_the_app_looks() {
     remove(&home).unwrap();
     assert!(!folder(&home).exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn another_model_can_be_asked_for() {
+    assert_eq!(arguments("id", "--model=x", Some("pro")), ["send-message", "--as-user", "--model=pro", "id", "--model=x"]);
+    assert_eq!(arguments("id", "x", None), ["send-message", "--as-user", "id", "x"]);
+    let w = world("/no/such/program");
+    let went = Cell::new(false);
+    let send = |model: &str, effort: &str| {
+        went.set(false);
+        let r = w.app.reply(&Seen { conversation: ID, turn: "0", busy: false }, "x", &Pick { model, effort }, &|| {
+            went.set(true);
+            Ok(())
+        });
+        assert!(matches!(r, Err(Problem::Refused(_)))); // there is no program here
+        went.get()
+    };
+    assert!(send("pro", "") && !send("pro", "high") && !send("other", "") && !send("--as-user", ""));
+    // The sidecar looks again.
+    let door: Door = serde_json::from_slice(&std::fs::read(&w.app.door).unwrap()).unwrap();
+    let auth = format!("Bearer {}", door.token);
+    let body = json!({"id": ID, "text": "x", "model": "other"}).to_string();
+    let r = send_http_request("POST", &format!("http://{}/send-with-model", door.addr), &[("Authorization", &auth)], body.as_bytes(), CALL).unwrap();
+    assert_eq!((r.status, String::from_utf8_lossy(&r.body).contains("選べません")), (409, true));
+}
+
+/// A sidecar from before this would send without the model, so it is asked in a way it does not know.
+#[test]
+fn an_old_sidecar_does_not_send_with_another_model() {
+    let mut w = world("");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let door: Door = serde_json::from_slice(&std::fs::read(&w.app.door).unwrap()).unwrap();
+    let old = Door { addr: server.local_addr().unwrap().to_string(), token: String::new() };
+    thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let req = read_request(&stream).unwrap();
+            let auth = format!("Bearer {}", door.token);
+            let answer = match req.path.as_str() {
+                "/get" => send_http_request("POST", &format!("http://{}/get", door.addr), &[("Authorization", &auth)], &req.body, CALL).unwrap(),
+                "/send" => HttpResponse::json(200, b"{}".to_vec()),
+                _ => HttpResponse::text(404, "not found\n"),
+            };
+            let _ = write_response(&mut stream, &answer);
+        }
+    });
+    w.app.door = w.dir.join("old.json");
+    std::fs::write(&w.app.door, serde_json::to_vec(&old).unwrap()).unwrap();
+    let send = |model: &str| w.app.reply(&Seen { conversation: ID, turn: "0", busy: false }, "x", &Pick { model, effort: "" }, &|| Ok(()));
+    assert!(send("").is_ok_and(|s| s.outcome == "submitted"));
+    assert!(matches!(send("pro"), Err(Problem::Refused(why)) if why.contains("起動し直して")));
 }

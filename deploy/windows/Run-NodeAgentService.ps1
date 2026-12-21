@@ -21,6 +21,9 @@
 #   NODE_LISTEN_HOST optional, e.g. 127.0.0.1 for a PC without MCP servers: no waiting for the
 #                    Tailscale address and no port open to other machines
 #   NODE_NAME        optional, name of this PC; turns on the door for app hooks (deploy/hooks)
+#   NODE_CODEX       optional, full path of codex.exe when it is not on the PATH
+#   NODE_CODEX_START optional, 1 = start Codex's shared server (app-server daemon) once when this
+#                    runner starts. Codex does not bring it back after a reboot by itself.
 #   BROKER_PORT      optional, loopback port of a local broker to report in the log (not started)
 # ASCII only: Windows PowerShell 5.1 and PowerShell 7 compatible.
 
@@ -74,6 +77,26 @@ function Wait-TailscaleIPv4 {
         if ($waited % 60 -eq 0) { Write-Log "waiting for Tailscale IPv4 on the Tailscale interface (${waited}s)" }
         Start-Sleep -Seconds 5
         $waited += 5
+    }
+}
+
+# Codex refuses to start its server from a process whose job forbids children that outlive it, and
+# Task Scheduler puts this runner in such a job. WMI starts it outside the job, as the same user.
+# "daemon start" leaves a running server alone. A failure is only logged.
+function Start-CodexServer([string]$Exe, [string]$OutFile, [int]$TimeoutSec = 60) {
+    try {
+        if (-not $Exe) { $Exe = (Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+        if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { Write-Log "codex server: codex.exe not found (set NODE_CODEX)"; return }
+        $line = 'cmd.exe /d /s /c ""{0}" app-server daemon start > "{1}" 2>&1"' -f $Exe, $OutFile
+        $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $line; ProcessStartupInformation = $startup }
+        if ($r.ReturnValue -ne 0) { Write-Log "codex server: could not be started (WMI code $($r.ReturnValue))"; return }
+        $p = Get-Process -Id $r.ProcessId -ErrorAction SilentlyContinue
+        if ($p -and -not $p.WaitForExit($TimeoutSec * 1000)) { Write-Log "codex server: no answer after ${TimeoutSec}s"; return }
+        $said = (Get-Content -LiteralPath $OutFile -Encoding UTF8 -ErrorAction SilentlyContinue) -join " "
+        Write-Log "codex server: $said"
+    } catch {
+        Write-Log "codex server: $($_.Exception.Message)"
     }
 }
 
@@ -205,6 +228,8 @@ if ($env:BROKER_PORT) { $brokerPort = [int]$env:BROKER_PORT }
 if ($env:BROKER_EXE) {
     Write-Log "BROKER_EXE is ignored: this runner no longer starts the broker. Register the broker's own logon task (esp-device-broker-mcp Install-BrokerServiceTask.ps1)."
 }
+
+if ($env:NODE_CODEX_START -eq "1") { Start-CodexServer $env:NODE_CODEX (Join-Path $LogDir "codex-server-start.log") }
 
 try {
     while ($true) {

@@ -35,4 +35,6 @@ try {
     Remove-Item Env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER, Env:CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER -ErrorAction SilentlyContinue
 }
 Copy-Item (Join-Path $RepoRoot "deploy\windows\Run-NodeAgentService.ps1") $OutDir -Force
+# mcp-talk compares what the machines run with this.
+[IO.File]::WriteAllText((Join-Path $OutDir "version.txt"), (& (Join-Path $OutDir "mcp-node-agent-windows-x86_64.exe") version))
 Get-ChildItem $OutDir | Format-Table Name, Length -AutoSize

@@ -168,3 +168,23 @@ fn without_claude_there_is_nothing() {
     let mut none = Claude { dir: PathBuf::from("/no/such/folder"), heads: HashMap::new() };
     assert!(matches!(none.conversations(None), Err(Problem::Offline(_))));
 }
+
+#[test]
+fn models_and_sub_agents_are_named() {
+    let call = |id: &str, n: &str| json!([{"type": "tool_use", "id": id, "name": "Agent", "input": {"subagent_type": "Explore", "description": n, "prompt": "探して", "model": "haiku"}}]);
+    let back = |id: &str, call: &str, told: Value| row(id, "user", json!({"toolUseResult": told, "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": "a result"}]}}));
+    let raw = row("a", "assistant", json!({"effort": "high", "message": {"model": "claude-x", "content": [{"type": "text", "text": "はい"}]}}))
+        + &does("b", call("t1", "一つ目"))
+        + &back("c", "t1", json!({"status": "completed", "resolvedModel": "claude-small"}))
+        + &does("d", call("t2", "二つ目"))
+        + &back("e", "t2", json!({"status": "async_launched", "resolvedModel": "claude-small"}))
+        + &row("f", "user", json!({"origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>\n<task-id>hidden</task-id>\n<summary>二つ目が終わった</summary>\n<result>hidden</result></task-notification>"}}));
+    let all = entries(raw.as_bytes(), 0, true);
+    assert_eq!((all[0].entry.model.as_str(), all[0].entry.effort.as_str()), ("claude-x", "high"));
+    let agent = |i: usize| (all[i].entry.kind, all[i].entry.text.as_str(), all[i].entry.model.as_str(), all[i].entry.status.as_str(), all[i].entry.detail.as_str());
+    assert_eq!(agent(1), ("agent", "Explore: 一つ目", "claude-small", "completed", "探して\n\na result"));
+    assert_eq!(agent(2), ("agent", "Explore: 二つ目", "claude-small", "completed", "探して\n\n（裏で動き始めた。終わると、会話に知らせが出る）"));
+    assert_eq!((all[3].entry.kind, all[3].entry.text.as_str()), ("notice", "裏で動かしていた作業の知らせ: 二つ目が終わった"));
+    let own = row("a", "assistant", json!({"message": {"model": "<synthetic>", "content": [{"type": "text", "text": "x"}]}}));
+    assert_eq!(entries(own.as_bytes(), 0, true)[0].entry.model, "");
+}

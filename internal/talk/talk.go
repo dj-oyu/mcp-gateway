@@ -25,6 +25,7 @@ type Config struct {
 	User    string // the only Tailscale login that is let in
 	NodeURL string // how machines reach NodeHandler
 	DB      string
+	Setup   string // the folder of what the gateway hands to machines
 	Clock   func() time.Time
 }
 

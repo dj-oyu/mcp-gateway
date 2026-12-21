@@ -6,7 +6,7 @@ use crate::attention::{random_hex, same_secret, write_private};
 use crate::codex::{Seen, plain, sendable};
 use crate::hook::{door_file, home_dir};
 use crate::http1::{HttpRequest, HttpResponse, read_request, send_http_request, tcp_health_check, write_response};
-use crate::talk::{Conversation, Entry, Page, Problem, Sent, shorten};
+use crate::talk::{Conversation, Entry, Model, Page, Pick, Problem, Sent, shorten};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -25,6 +25,8 @@ const CALL: Duration = Duration::from_secs(8);
 /// The app only puts the message in its queue, which is quick.
 const SEND: Duration = Duration::from_secs(12);
 const SIDECAR: &str = "mcp-talk";
+/// What agentapi takes besides IDs of models, of which the app offers no list.
+const MODELS: [(&str, &str); 3] = [("pro", "Pro"), ("flash", "Flash"), ("flash_lite", "Flash Lite")];
 
 #[derive(Serialize, Deserialize)]
 struct Door {
@@ -66,7 +68,9 @@ impl Sidecar {
         match req.path.as_str() {
             "/list" => self.ask("ListConversations", &json!({"pageSize": CONVERSATIONS, "pageToken": q["next"].as_str().unwrap_or_default()})),
             "/get" => self.ask("GetConversation", &json!({"conversationId": q["id"]})),
-            "/send" => self.send(q["id"].as_str().unwrap_or_default(), q["text"].as_str().unwrap_or_default()),
+            "/send" => self.send(q["id"].as_str().unwrap_or_default(), q["text"].as_str().unwrap_or_default(), None),
+            // Apart, so that a sidecar from before this does not send with another model than asked for.
+            "/send-with-model" => self.send(q["id"].as_str().unwrap_or_default(), q["text"].as_str().unwrap_or_default(), Some(q["model"].as_str().unwrap_or_default())),
             _ => HttpResponse::text(404, "not found\n"),
         }
     }
@@ -85,7 +89,10 @@ impl Sidecar {
     }
 
     /// 200: the app took it. 409: it was never started. 504: nobody knows.
-    fn send(&self, id: &str, text: &str) -> HttpResponse {
+    fn send(&self, id: &str, text: &str, model: Option<&str>) -> HttpResponse {
+        if model.is_some_and(|m| !MODELS.iter().any(|(id, _)| *id == m)) {
+            return HttpResponse::text(409, "このモデルは選べません");
+        }
         if plain(id).is_err() || id.starts_with('-') || sendable(text).is_err() {
             return HttpResponse::text(409, "ID か文章が正しくありません");
         }
@@ -93,7 +100,7 @@ impl Sidecar {
         if !self.program.is_empty() {
             cmd.arg("agentapi");
         }
-        cmd.args(["send-message", "--as-user", id, text]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.args(arguments(id, text, model)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // no console window
         let mut child = match cmd.spawn() {
@@ -114,6 +121,12 @@ impl Sidecar {
             }
         }
     }
+}
+
+/// What agentapi is called with. A model comes before the text, which may look like an option too.
+fn arguments(id: &str, text: &str, model: Option<&str>) -> Vec<String> {
+    let model = model.map(|m| format!("--model={m}"));
+    ["send-message", "--as-user"].into_iter().map(String::from).chain(model).chain([id.to_string(), text.to_string()]).collect()
 }
 
 fn serve(sidecar: Sidecar, file: &Path) -> Result<(), String> {
@@ -226,7 +239,7 @@ impl Antigravity {
             Ok(r) if [401, 403, 502].contains(&r.status) => Err(away()),
             Ok(r) => Ok(r),
             // A connection that broke after a message left says nothing about the message.
-            Err(e) if path == "/send" && e.kind() != std::io::ErrorKind::ConnectionRefused => Ok(HttpResponse::text(504, &e.to_string())),
+            Err(e) if path.starts_with("/send") && e.kind() != std::io::ErrorKind::ConnectionRefused => Ok(HttpResponse::text(504, &e.to_string())),
             Err(_) => Err(away()),
         }
     }
@@ -246,7 +259,7 @@ impl Antigravity {
         let r = self.read("/list", &json!({"next": cursor.unwrap_or_default()}))?;
         let items = r["conversations"].as_array().into_iter().flatten().map(conversation).collect();
         let next = r["nextPageToken"].as_str().filter(|s| !s.is_empty()).map(String::from);
-        Ok(Page { items, next, conversation: None, waiting: Vec::new() })
+        Ok(Page { items, next, conversation: None, waiting: Vec::new(), record: None })
     }
 
     fn record(&self, id: &str) -> Result<Vec<Entry>, Problem> {
@@ -278,6 +291,9 @@ impl Antigravity {
         {
             (c.state, c.can_reply) = ("blocked", false);
         }
+        if let Some(c) = &mut now {
+            c.model = all.iter().rev().find(|e| e.kind == "assistant" && !e.model.is_empty()).map(|e| e.model.clone()).unwrap_or_default();
+        }
         let mut start = all.len().saturating_sub(ENTRIES);
         if cursor.is_none()
             && let Some(i) = since.and_then(|s| all[start..].iter().position(|e| e.id == s))
@@ -286,12 +302,17 @@ impl Antigravity {
         }
         let items = all.split_off(start);
         let next = if start > 0 { items.first().map(|e| e.id.clone()) } else { None };
-        Ok(Page { items, next, conversation: now, waiting: Vec::new() })
+        Ok(Page { items, next, conversation: now, waiting: Vec::new(), record: None })
+    }
+
+    pub fn models(&self) -> Vec<Model> {
+        MODELS.iter().map(|(id, name)| Model { id: id.to_string(), name: name.to_string(), efforts: Vec::new(), effort: String::new() }).collect()
     }
 
     /// The app itself decides when a message is taken up while it works.
-    pub fn reply(&self, seen: &Seen, text: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+    pub fn reply(&self, seen: &Seen, text: &str, pick: &Pick, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
         sendable(text)?;
+        pick.check(seen.busy, || Ok(self.models()))?;
         let p = self.history(seen.conversation, None, None)?;
         let state = p.conversation.map_or("closed", |c| c.state);
         if p.items.last().is_none_or(|e| e.turn != seen.turn) {
@@ -303,9 +324,10 @@ impl Antigravity {
             ("active", false) => return Err(refused("作業が始まっていました。続きを読んでから送り直してください")),
             _ => return Err(refused("作業が終わっていました。結果を読んでから送り直してください")),
         }
+        let path = if pick.model.is_empty() { "/send" } else { "/send-with-model" };
         go()?;
         // Never tried again from here on.
-        let r = match self.call("/send", &json!({"id": seen.conversation, "text": text})) {
+        let r = match self.call(path, &json!({"id": seen.conversation, "text": text, "model": pick.model})) {
             Err(Problem::Offline(why)) => return Err(refused(why)), // it never left
             r => r?,
         };
@@ -313,6 +335,7 @@ impl Antigravity {
         match r.status {
             200 => Ok(Sent { outcome: "submitted", why: String::new() }),
             409 => Err(refused(why)),
+            404 => Err(refused("モデルを変えるには、その機器の Antigravity を起動し直してください")),
             _ => Ok(Sent { outcome: "unknown", why }),
         }
     }
@@ -338,6 +361,8 @@ fn conversation(c: &Value) -> Conversation {
         can_queue: false,
         question: false,
         url: String::new(),
+        model: String::new(), // only its record tells
+        effort: String::new(),
         updated_at: c["state"]["updateTime"].as_str().and_then(millis).unwrap_or_default() / 1000,
     }
 }
@@ -374,6 +399,11 @@ fn tool(call: &Value) -> Entry {
         "edit_file" => ("file_change", arg("Path"), format!("- {}\n+ {}", arg("Target"), arg("Replacement"))),
         "write_file" => ("file_change", arg("Path"), arg("Content")),
         "read_file" => ("tool", format!("{name} {}", arg("Path")), String::new()),
+        "invoke_subagent" => {
+            let about = [arg("TypeName"), arg("Role")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ");
+            let model = arg("Model");
+            return Entry { kind: "agent", text: about, detail: arg("Prompt"), model, status: "inProgress".to_string(), ..Entry::default() };
+        }
         _ => ("tool", name, call["args"].as_object().filter(|a| !a.is_empty()).map(|_| call["args"].to_string()).unwrap_or_default()),
     };
     Entry { kind, text, detail, status: "inProgress".to_string(), ..Entry::default() }
@@ -422,7 +452,8 @@ fn entries(raw: &str) -> Vec<Entry> {
             }
             "PLANNER_RESPONSE" => {
                 if !content.trim().is_empty() {
-                    new.push(Entry { kind: "assistant", text: content.to_string(), ..Entry::default() });
+                    let model = step["model"].as_str().unwrap_or_default().to_string();
+                    new.push(Entry { kind: "assistant", text: content.to_string(), model, ..Entry::default() });
                 }
                 new.extend(step["tool_calls"].as_array().into_iter().flatten().map(tool));
                 if failed {

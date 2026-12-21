@@ -18,7 +18,11 @@ const (
 	maxMessage = 32 << 10
 )
 
-var sendRe = regexp.MustCompile(`^[A-Za-z0-9]{20,64}$`)
+var (
+	sendRe   = regexp.MustCompile(`^[A-Za-z0-9]{20,64}$`)
+	modelRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$`)
+	effortRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,19}$`)
+)
 
 // said answers one part of a question: with one of its choices, or with a note.
 type said struct {
@@ -29,8 +33,8 @@ type said struct {
 
 // sendOps are the things that change a conversation, and what each of them must carry, and nothing else.
 // "queue" leaves a message that waits until the app takes it up, and "unqueue" takes it back.
-var sendOps = map[string]struct{ text, item, answers bool }{
-	"send":    {text: true},
+var sendOps = map[string]struct{ text, item, answers, model bool }{
+	"send":    {text: true, model: true},
 	"stop":    {},
 	"answer":  {item: true, answers: true},
 	"queue":   {text: true},
@@ -182,13 +186,15 @@ func (s *Service) sendTo(op string) handler {
 			Question string `json:"question"`
 			Waiting  string `json:"waiting"`
 			Answers  []said `json:"answers"`
+			Model    string `json:"model"`
+			Effort   string `json:"effort"`
 		}](w, r, 256<<10)
 		if err != nil {
 			return nil, err
 		}
 		node := r.PathValue("node")
 		q := request{ID: in.ID, Op: op, Client: r.PathValue("client"), Conv: r.PathValue("conversation"), Turn: in.Seen, Busy: in.Busy, Text: in.Text,
-			Item: in.Question + in.Waiting, Answers: in.Answers}
+			Item: in.Question + in.Waiting, Answers: in.Answers, Model: in.Model, Effort: in.Effort}
 		size := len(q.Text)
 		for _, a := range q.Answers {
 			size += len(a.ID) + len(a.Choice) + len(a.Note)
@@ -198,7 +204,8 @@ func (s *Service) sendTo(op string) handler {
 			return nil, errUnknown
 		case !sendRe.MatchString(q.ID), !itemRe.MatchString(q.Turn), !must.text && q.Text != "",
 			in.Question != "" && !must.answers, in.Waiting != "" && must.answers,
-			must.item != (q.Item != ""), must.answers != (len(q.Answers) > 0), q.Item != "" && !itemRe.MatchString(q.Item):
+			must.item != (q.Item != ""), must.answers != (len(q.Answers) > 0), q.Item != "" && !itemRe.MatchString(q.Item),
+			q.Model != "" && (!must.model || q.Busy || !modelRe.MatchString(q.Model)), q.Effort != "" && (q.Model == "" || !effortRe.MatchString(q.Effort)):
 			return nil, fail(http.StatusBadRequest, "要求の形式が正しくありません")
 		case must.text && strings.TrimSpace(q.Text) == "":
 			return nil, fail(http.StatusBadRequest, "文章が空です")

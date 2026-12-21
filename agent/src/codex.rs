@@ -6,7 +6,7 @@
 //! Permissions are left for the human at the terminal.
 
 use crate::hook::{folder_name, home_dir};
-use crate::talk::{Answer, Choice, Conversation, Entry, Image, Page, Part, Problem, Question, Rules, Sent, Waiting, shorten};
+use crate::talk::{Answer, Choice, Conversation, Entry, Image, Model, Page, Part, Pick, Problem, Question, Rules, Sent, Waiting, shorten};
 use crate::ws::{handshake, read_message, write_frame};
 use serde_json::{Value, json};
 use std::io::{BufReader, Read, Write};
@@ -55,6 +55,7 @@ enum Method {
     QueueList,
     QueueAdd,
     QueueDelete,
+    ModelList,
 }
 
 impl Method {
@@ -74,6 +75,7 @@ impl Method {
             Method::QueueList => "thread/queue/list",
             Method::QueueAdd => "thread/queue/add",
             Method::QueueDelete => "thread/queue/delete",
+            Method::ModelList => "model/list",
         }
     }
 }
@@ -230,7 +232,7 @@ impl Codex {
     /// The most recently used first.
     pub fn conversations(&mut self, cursor: Option<&str>, home: &str) -> Result<Page<Conversation>, Problem> {
         let r = self.call(Method::ThreadList, json!({"limit": CONVERSATIONS, "sortKey": "updated_at", "cursor": cursor}))?;
-        Ok(Page { items: list(&r)?.iter().map(|t| conversation(t, home)).collect(), next: next(&r), conversation: None, waiting: Vec::new() })
+        Ok(Page { items: list(&r)?.iter().map(|t| conversation(t, home)).collect(), next: next(&r), conversation: None, waiting: Vec::new(), record: None })
     }
 
     /// One page, oldest first. `next` leads to the page before it. The newest page also says how the
@@ -238,7 +240,7 @@ impl Codex {
     pub fn history(&mut self, id: &str, cursor: Option<&str>, since: Option<&str>, home: &str) -> Result<Page<Entry>, Problem> {
         plain(id)?;
         // Asked first: "idle" must not arrive together with entries from before the end.
-        let (mut conversation, mut waiting) = (None, Vec::new());
+        let (mut conversation, mut waiting, mut record) = (None, Vec::new(), None);
         if cursor.is_none() {
             let r = self.call(Method::ThreadRead, json!({"threadId": id, "includeTurns": false}))?;
             let mut now = self::conversation(&r["thread"], home);
@@ -246,6 +248,7 @@ impl Codex {
                 waiting = w;
                 now.can_queue = now.state == "closed" && r["thread"]["canAcceptDirectInput"] != false;
             }
+            record = r["thread"]["path"].as_str().map(String::from);
             conversation = Some(now);
         }
         let ask = json!({"threadId": id, "limit": ENTRIES, "sortDirection": "desc", "cursor": cursor});
@@ -254,7 +257,7 @@ impl Codex {
         if let Some(i) = items.iter().position(|e| Some(e.id.as_str()) == since) {
             items.drain(..i);
         }
-        Ok(Page { items, next: next(&r), conversation, waiting })
+        Ok(Page { items, next: next(&r), conversation, waiting, record })
     }
 
     /// Picture number `n` of one entry. Only what the record of Codex names can be reached.
@@ -282,6 +285,18 @@ impl Codex {
         Ok(rules(&r))
     }
 
+    /// What Codex offers on this machine.
+    pub fn models(&mut self) -> Result<Vec<Model>, Problem> {
+        let r = self.call(Method::ModelList, json!({"limit": 100}))?;
+        let shown = list(&r)?.iter().filter(|m| m["hidden"] != true);
+        Ok(shown.map(|m| Model {
+            id: text(&m["model"]),
+            name: text(&m["displayName"]),
+            efforts: m["supportedReasoningEfforts"].as_array().into_iter().flatten().map(|e| text(&e["reasoningEffort"])).collect(),
+            effort: text(&m["defaultReasoningEffort"]),
+        }).collect())
+    }
+
     fn state(&mut self, id: &str) -> Result<Conversation, Problem> {
         let r = self.call(Method::ThreadRead, json!({"threadId": id, "includeTurns": false}))?;
         Ok(conversation(&r["thread"], ""))
@@ -289,7 +304,7 @@ impl Codex {
 
     /// Sends a text, or adds it to the work in progress. `go` is asked last, right before the one
     /// call that counts: an error before it means that nothing was sent.
-    pub fn reply(&mut self, seen: &Seen, text: &str, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+    pub fn reply(&mut self, seen: &Seen, text: &str, pick: &Pick, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
         sendable(text)?;
         let state = self.check(seen)?;
         let input = json!([{"type": "text", "text": text, "text_elements": []}]);
@@ -305,6 +320,13 @@ impl Codex {
             }
             (_, false) => Method::TurnStart,
         };
+        pick.check(seen.busy, || self.models())?;
+        // Codex keeps them for the turns that follow.
+        for (k, v) in [("model", pick.model), ("effort", pick.effort)] {
+            if !v.is_empty() {
+                ask[k] = json!(v);
+            }
+        }
         go()?;
         self.once(method, ask)
     }
@@ -417,7 +439,7 @@ impl Codex {
         if !state.question {
             let open = if state.state == "blocked" { None } else { self.open_question(seen.conversation)? };
             let q = open.filter(|q| q.id == item && q.turn == seen.turn).ok_or_else(over)?;
-            return self.reply(seen, &envelope(&q, answers)?, key, go);
+            return self.reply(seen, &envelope(&q, answers)?, &Pick { model: "", effort: "" }, key, go);
         }
         let found = self.asked(seen.conversation);
         let sent = found.and_then(|r| {
@@ -738,6 +760,8 @@ fn conversation(t: &Value, home: &str) -> Conversation {
         can_reply: matches!(state, "idle" | "active") && t["canAcceptDirectInput"] != false,
         can_queue: false, // only known after asking
         url: String::new(),
+        model: text(&t["model"]),
+        effort: text(&t["reasoningEffort"]),
         updated_at: t["updatedAt"].as_i64().unwrap_or_default(),
     }
 }
@@ -786,8 +810,31 @@ fn entry(e: &Value) -> Option<Entry> {
         "webSearch" => ("tool", label("Web 検索", &i["query"]), String::new()),
         "mcpToolCall" => ("tool", format!("{} / {}", text(&i["server"]), text(&i["tool"])), compact(&i["arguments"])),
         "dynamicToolCall" => ("tool", text(&i["tool"]), compact(&i["arguments"])),
-        "collabAgentToolCall" => ("tool", label("サブエージェント", &i["tool"]), text(&i["prompt"])),
-        "subAgentActivity" => ("tool", label("サブエージェント", &i["kind"]), String::new()),
+        "collabAgentToolCall" if i["tool"] == "spawnAgent" => {
+            let prompt = text(&i["prompt"]);
+            ("agent", prompt.lines().next().unwrap_or_default().chars().take(80).collect(), prompt)
+        }
+        "collabAgentToolCall" => {
+            let what = match i["tool"].as_str() {
+                Some("wait") => "終わるのを待つ".to_string(),
+                Some("sendInput" | "sendMessage" | "followupTask") => "追加の指示".to_string(),
+                Some("closeAgent" | "interruptAgent") => "止める".to_string(),
+                _ => text(&i["tool"]),
+            };
+            ("tool", format!("サブエージェント: {what}"), text(&i["prompt"]))
+        }
+        "subAgentActivity" => {
+            // Their names are paths, such as /root/reviewer.
+            let path = text(&i["agentPath"]);
+            let name = path.rsplit('/').next().unwrap_or_default();
+            match i["kind"].as_str() {
+                Some("started") => ("agent", name.to_string(), String::new()),
+                Some("interacted") => ("tool", format!("サブエージェント {name}: やり取り"), String::new()),
+                Some("completed") => ("tool", format!("サブエージェント {name}: 終わった"), String::new()),
+                Some("interrupted") => ("tool", format!("サブエージェント {name}: 中断された"), String::new()),
+                other => ("tool", format!("サブエージェント {name}: {}", other.unwrap_or_default()), String::new()),
+            }
+        }
         "imageView" => ("tool", label("画像を見た", &json!(folder_name(&text(&i["path"]), ""))), String::new()),
         "imageGeneration" => ("tool", "画像を作った".to_string(), String::new()),
         "contextCompaction" => ("notice", "会話が要約された".to_string(), String::new()),
@@ -809,6 +856,8 @@ fn entry(e: &Value) -> Option<Entry> {
         asks: later(e).is_some() || !replies(i).is_empty(),
         web: i["clientId"].as_str().is_some_and(|c| c.starts_with(OURS)),
         cut: cut_text || cut_detail,
+        model: if kind == "agent" { text(&i["model"]) } else { String::new() },
+        effort: if kind == "agent" { text(&i["reasoningEffort"]) } else { String::new() },
     })
 }
 

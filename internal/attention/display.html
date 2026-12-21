@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>あなた待ち</title>
+<title>ベル</title>
 <style nonce="{{.Nonce}}">
   :root { color-scheme: dark; font-size: clamp(16px, 2.2vmin + 6px, 40px); }
   * { box-sizing: border-box; }
@@ -100,7 +100,7 @@
     $('empty').hidden = total > 0;
     $('more').hidden = total <= state.items.length;
     $('more').textContent = 'ほか ' + (total - state.items.length) + ' 件';
-    document.title = (total ? '(' + total + ') ' : '') + 'あなた待ち';
+    document.title = (total ? '(' + total + ') ' : '') + 'ベル';
   }
 
   function poll() {

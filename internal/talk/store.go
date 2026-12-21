@@ -58,6 +58,8 @@ type node struct {
 	JoinedAt int64  `json:"joined_at"`
 	SeenAt   int64  `json:"seen_at"`
 	Online   bool   `json:"online"`
+
+	Version *version `json:"version,omitempty"` // nil until it has called
 }
 
 type event struct {
