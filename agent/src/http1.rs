@@ -177,17 +177,21 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedUrl, String> {
     let rest = raw
         .strip_prefix("http://")
         .ok_or_else(|| format!("only plain http:// is supported on Tailnet/LAN: {raw}"))?;
+    parse_url_parts(rest, 80, raw)
+}
+
+fn parse_url_parts(rest: &str, default_port: u16, raw: &str) -> Result<ParsedUrl, String> {
     let (host_port, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], rest[idx..].to_string()),
         None => (rest, "/".to_string()),
     };
-    let (host, port) = match host_port.rsplit_once(':') {
+    let (host, port) = match host_port.rsplit_once(':').filter(|_| !host_port.ends_with(']')) {
         Some((h, p)) => (
             h.to_string(),
             p.parse::<u16>()
                 .map_err(|_| format!("invalid port in {raw}"))?,
         ),
-        None => (host_port.to_string(), 80),
+        None => (host_port.to_string(), default_port),
     };
     if host.is_empty() {
         return Err(format!("missing host in {raw}"));
@@ -279,7 +283,11 @@ fn connect(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
 }
 
 pub fn tcp_health_check(raw_url: &str, timeout: Duration) -> bool {
-    let Ok(parsed) = parse_http_url(raw_url) else {
+    let parsed = match raw_url.strip_prefix("https://") {
+        Some(rest) => parse_url_parts(rest, 443, raw_url),
+        None => parse_http_url(raw_url),
+    };
+    let Ok(parsed) = parsed else {
         return false;
     };
     connect(&parsed.host, parsed.port, timeout).is_ok()
