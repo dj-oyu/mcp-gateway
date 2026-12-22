@@ -8,6 +8,7 @@ mod config;
 mod hook;
 mod http1;
 mod images;
+mod merged;
 mod stdio;
 mod rollout;
 mod talk;

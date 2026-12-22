@@ -5,6 +5,7 @@
 use crate::antigravity::millis;
 use crate::codex::plain;
 use crate::hook::home_dir;
+use crate::merged::Work;
 use crate::talk::{Conversation, Entry, Page, Problem, shorten};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -102,6 +103,8 @@ impl Claude {
             url: remote.map(|s| format!("https://claude.ai/code/{s}")).unwrap_or_default(),
             model: String::new(), // nothing is sent from here
             effort: String::new(),
+            merged: Vec::new(),
+            work: Work::Record(r.path.clone()),
             updated_at: r.at,
         }
     }

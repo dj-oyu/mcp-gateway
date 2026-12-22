@@ -6,6 +6,7 @@ use crate::attention::{random_hex, same_secret, write_private};
 use crate::codex::{Seen, plain, sendable};
 use crate::hook::{door_file, home_dir};
 use crate::http1::{HttpRequest, HttpResponse, read_request, send_http_request, tcp_health_check, write_response};
+use crate::merged::Work;
 use crate::talk::{Conversation, Entry, Model, Page, Pick, Problem, Sent, shorten};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -364,6 +365,8 @@ fn conversation(c: &Value) -> Conversation {
         url: String::new(),
         model: String::new(), // only its record tells
         effort: String::new(),
+        merged: Vec::new(),
+        work: Work::Unknown, // nothing tells its branch
         updated_at: c["state"]["updateTime"].as_str().and_then(millis).unwrap_or_default() / 1000,
     }
 }

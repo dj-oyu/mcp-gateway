@@ -3,6 +3,7 @@
 
 use crate::codex::Codex;
 use crate::hook::home_dir;
+use crate::merged::Work;
 use crate::talk_link;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +49,7 @@ pub struct Image {
     pub body: Vec<u8>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct Conversation {
     pub client: &'static str,
     pub id: String,
@@ -74,6 +75,12 @@ pub struct Conversation {
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    /// Its pull requests, newest first, once all of them are in the main branch. Filled in by `merged`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<u64>,
+    /// Where they are looked for. It never leaves this machine.
+    #[serde(skip)]
+    pub work: Work,
     pub updated_at: i64,
 }
 

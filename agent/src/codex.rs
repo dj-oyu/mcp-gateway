@@ -6,6 +6,7 @@
 //! Permissions are left for the human at the terminal.
 
 use crate::hook::{folder_name, home_dir};
+use crate::merged::Work;
 use crate::talk::{Answer, Choice, Conversation, Entry, Image, Model, Page, Part, Pick, Problem, Question, Rules, Sent, Waiting, shorten};
 use crate::ws::{handshake, read_message, write_frame};
 use serde_json::{Value, json};
@@ -788,6 +789,8 @@ fn conversation(t: &Value, home: &str) -> Conversation {
         url: String::new(),
         model: text(&t["model"]),
         effort: text(&t["reasoningEffort"]),
+        merged: Vec::new(),
+        work: Work::branch(&t["gitInfo"], t["createdAt"].as_i64().unwrap_or(i64::MAX)),
         updated_at: t["updatedAt"].as_i64().unwrap_or_default(),
     }
 }

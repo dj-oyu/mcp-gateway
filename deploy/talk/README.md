@@ -33,6 +33,8 @@ mcp-talk-admin enroll
 
 会話から送った画像は、送り先の機器の `~/.mcp-node-agent/images` に 30 日だけ残る。
 
+マージ済みの会話に「一区切り」の印（波の模様）を付けるには、その機器で `gh auth login` を済ませておく。なくても、ほかの機能は動く。
+
 ## 「ベル」から会話を開く
 
 `/etc/mcp-gateway/gateway.env` に `GW_TALK_URL`（`/etc/mcp-talk/talk.env` の `TALK_ORIGIN` と同じ値）を足し、`mcp-gateway` を再起動する。

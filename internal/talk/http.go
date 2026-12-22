@@ -26,7 +26,7 @@ var ui embed.FS
 // uiVersion names the page as a whole. A page that stays open learns from it that it is out of date.
 var uiVersion = func() string {
 	h := sha256.New()
-	for _, name := range []string{"index.html", "app.js", "markdown.js", "app.css"} {
+	for _, name := range []string{"index.html", "app.js", "markdown.js", "app.css", "wave.svg", "crest.svg"} {
 		h.Write(uiFile(name))
 	}
 	return hex.EncodeToString(h.Sum(nil)[:6])
@@ -176,7 +176,7 @@ func page(name string) http.HandlerFunc {
 	if name == "index.html" {
 		body = bytes.ReplaceAll(body, []byte("?v="), []byte("?v="+uiVersion))
 	}
-	kind := map[string]string{".html": "text/html", ".js": "text/javascript", ".css": "text/css"}[path.Ext(name)]
+	kind := map[string]string{".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}[path.Ext(name)]
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", kind+"; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -199,6 +199,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /app.js", page("app.js"))
 	mux.HandleFunc("GET /markdown.js", page("markdown.js"))
 	mux.HandleFunc("GET /app.css", page("app.css"))
+	mux.HandleFunc("GET /wave.svg", page("wave.svg"))
+	mux.HandleFunc("GET /crest.svg", page("crest.svg"))
 
 	mux.HandleFunc("POST /api/register/start", open(s.registerStart))
 	mux.HandleFunc("POST /api/register/finish", open(s.registerFinish))

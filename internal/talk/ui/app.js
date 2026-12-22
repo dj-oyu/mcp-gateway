@@ -318,6 +318,7 @@ const apps = {
 const states = { active: '作業中', blocked: '確認待ち', idle: '入力待ち' };
 // Without knowing what is open, every old conversation would seem to wait for an answer.
 const stateOf = (c) => (c.state === 'idle' && !apps[c.client]?.tellsOpen ? '' : c.state);
+const pulls = (c) => (c.merged ? el('span', { className: 'pulls', textContent: `✓ #${c.merged[0]}${c.merged.length > 1 ? ` ほか ${c.merged.length - 1} 件` : ''}` }) : null);
 const badge = (c) => (states[stateOf(c)] ? el('span', { className: 'badge ' + c.state, textContent: states[c.state] }) : null);
 
 function ago(ms) {
@@ -377,11 +378,11 @@ function keepLooking(look) {
 // The list stays in memory while a conversation is open, so that going back shows it at once, where
 // it was. It is never stored.
 let home = null;
-const few = 5; // past conversations shown before the button
+const few = 12; // conversations shown before the button
 
 function makeList() {
   const links = new Map(), machines = new Map(); // by address; by name
-  let only = '', maker = '', opened = false; // the machine and the maker picked at the top; all past conversations are shown
+  let only = '', maker = ''; // the machine and the maker picked at the top
   const pick = el('div', { className: 'machines', role: 'group', ariaLabel: '表示する機器' });
   const makers = el('div', { className: 'machines', role: 'group', ariaLabel: '表示する AI の会社' },
     ...[...new Set(Object.values(apps).map((a) => a.maker))].map((name) => {
@@ -396,14 +397,16 @@ function makeList() {
   const note = el('p', { className: 'soft' });
   const groups = [
     ['確認待ち', (c) => c.state === 'blocked'],
-    ['開いている会話', (c) => ['active', 'idle'].includes(stateOf(c))],
-    ['これまでの会話', () => true],
+    ['会話', () => true], // by time only: what came last says best what is going on
   ].map(([name, has]) => {
     const rows = el('ul', { className: 'talks' });
     return { has, rows, section: el('section', { hidden: true }, el('h2', { textContent: name }), rows) };
   });
-  const [waiting, , past] = groups;
+  const [waiting, line] = groups;
   waiting.section.className = 'waiting';
+  // Work that is in the main branch, unless something still happens there.
+  const done = (c) => !!c.merged && c.state !== 'active' && c.state !== 'blocked';
+  const open = (c) => !!states[stateOf(c)] && !done(c);
   const picked = (m) => !only || m.name === only;
   const nextOf = (from) => (from.older ? from.olderNext : from.next);
   const unread = (m) => (m.online ? Object.entries(m.from).filter(([client, from]) => made(client) && nextOf(from)) : []);
@@ -419,13 +422,14 @@ function makeList() {
   const rowOf = (href, c, place) => {
     if (!links.has(href)) links.set(href, { row: el('li', {}, el('a', { className: 'talk', href })) });
     const link = links.get(href), time = ago(c.updated_at * 1000);
-    const same = JSON.stringify([c.name, c.state, place, time]);
+    const same = JSON.stringify([c.name, c.state, place, time, c.merged]);
     if (link.same !== same) {
       link.row.firstChild.replaceChildren(
         el('span', { className: 'name', textContent: c.name || '（名前なし）' }),
-        el('span', { className: 'soft' }, badge(c),
+        el('span', { className: 'soft' }, done(c) ? pulls(c) : badge(c),
           el('span', { className: 'place', textContent: place }), el('span', { textContent: time })));
     }
+    link.row.className = done(c) ? 'done' : '';
     Object.assign(link, { same, c });
     return link.row;
   };
@@ -471,24 +475,32 @@ function makeList() {
         if (!found.has(href)) found.set(href, { node: m.name, ...c });
       }
     }
-    const rows = new Map(groups.map((g) => [g, []])), counts = new Map();
+    // Further back than this, one of them has more that is not read yet. What another one has from
+    // there is held until then, so that no time is left out and older ones only ever come below.
+    // A short page does not hold back the first few.
+    const ends = shown.flatMap((m) => unread(m).map(([, from]) => [...from.items, ...(from.older || [])]))
+      .filter((items) => items.length).map((items) => Math.min(...items.map((c) => c.updated_at)));
+    const since = Math.max(-Infinity, ...ends);
+    const waits = [], rows = [], counts = new Map();
     for (const [href, c] of [...found].sort(([, a], [, b]) => b.updated_at - a.updated_at)) {
       const g = groups.find((x) => x.has(c));
       if (g === waiting) counts.set(c.node, (counts.get(c.node) || 0) + 1); // these are never left out
       else if (only && c.node !== only || !made(c.client)) continue;
       // Not said again in a list of its own.
       const where = [g === waiting || !only ? labelOf(c.node) : '', g === waiting || !maker || !c.folder ? apps[c.client]?.name || c.client : '', c.folder];
-      rows.get(g).push(() => rowOf(href, c, where.filter(Boolean).join('　')));
+      const make = () => rowOf(href, c, where.filter(Boolean).join('　'));
+      if (g === waiting) waits.push(make);
+      else if (rows.length < few || c.updated_at >= since || open(c)) rows.push({ make, stays: open(c) });
     }
-    const rest = opened ? 0 : Math.max(rows.get(past).length - few, 0);
-    if (rest) rows.get(past).length = few;
-    for (const [g, r] of rows) {
-      sync(g.rows, r.map((f) => f()));
-      g.section.hidden = !r.length;
-    }
+    // What is open is never folded away.
+    const seen = opened ? rows : rows.filter((r, i) => i < few || r.stays), rest = rows.length - seen.length;
+    sync(waiting.rows, waits.map((make) => make()));
+    sync(line.rows, seen.map((r) => r.make()));
+    waiting.section.hidden = !waits.length;
+    line.section.hidden = !seen.length;
     unfold.hidden = !rest;
     unfold.textContent = `ほか ${rest} 件を表示`;
-    more.hidden = !!rest || !shown.some((m) => unread(m).length);
+    more.hidden = rest > 0 || !shown.some((m) => unread(m).length);
 
     everything.ariaPressed = String(!only);
     for (const m of all) {
@@ -499,16 +511,19 @@ function makeList() {
     makers.hidden = !all.length;
     for (const b of makers.children) b.ariaPressed = String(b.textContent === maker);
     sync(pick, [everything, ...all.map((m) => m.chip)]);
-    note.replaceChildren(...noteOf(shown, rows.get(groups[1]).length + rows.get(past).length + (only || maker ? 0 : rows.get(waiting).length)));
+    note.replaceChildren(...noteOf(shown, rows.length || (!only && !maker && waits.length)));
   };
+  let opened = false;
   const unfold = el('button', { type: 'button', className: 'quiet wide', hidden: true });
   unfold.addEventListener('click', () => {
+    const before = new Set(line.rows.children);
     opened = true;
     draw();
-    past.rows.children[few]?.firstChild.focus({ preventScroll: true });
+    [...line.rows.children].find((r) => !before.has(r))?.firstChild.focus({ preventScroll: true });
   });
-  past.section.append(unfold);
+  line.section.append(unfold);
   const more = act(el('button', { className: 'quiet wide', textContent: 'さらに前の会話', hidden: true }), async () => {
+    opened = true;
     await Promise.all([...machines.values()].filter(picked).flatMap((m) => unread(m).map(async ([client, from]) => {
       const r = await call('GET', `/api/nodes/${m.name}/${client}?next=${encodeURIComponent(nextOf(from))}`);
       from.older = [...(from.older || []), ...r.items];

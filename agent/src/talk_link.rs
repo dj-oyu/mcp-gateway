@@ -8,6 +8,7 @@ use crate::codex::{Codex, Say, Seen};
 use crate::hook::{door_file, home_dir};
 use crate::http1::{HttpResponse, parse_http_url, send_http_request};
 use crate::images;
+use crate::merged::Merged;
 use crate::rollout::Models;
 use crate::talk::{Answer, Image, Pick, Problem};
 use serde::{Deserialize, Serialize};
@@ -164,6 +165,7 @@ struct Apps {
     antigravity: Antigravity,
     claude: Claude,
     models: Models,
+    merged: Merged,
 }
 
 impl Apps {
@@ -196,7 +198,11 @@ impl Apps {
             return Err(Problem::Refused("この会話には、画像を送れません".to_string()));
         }
         match (ask.client.as_str(), ask.op.as_str()) {
-            ("codex", "conversations") => json(serde_json::to_value(self.codex(|c| c.conversations(cursor, &home_dir()))?)),
+            ("codex", "conversations") => {
+                let mut page = self.codex(|c| c.conversations(cursor, &home_dir()))?;
+                self.merged.note(&mut page.items);
+                json(serde_json::to_value(page))
+            }
             ("codex", "history") => {
                 let mut page = self.codex(|c| c.history(id, cursor, since, &home_dir()))?;
                 self.models.note(id, &mut page);
@@ -243,7 +249,11 @@ impl Apps {
                 tell(id, "Web からの返信", if pick.model.is_empty() { "離れた端末から、Antigravity の会話に文章を送りました" } else { &picked });
                 json(serde_json::to_value(sent))
             }
-            ("claude", "conversations") => json(serde_json::to_value(self.claude.conversations(cursor)?)),
+            ("claude", "conversations") => {
+                let mut page = self.claude.conversations(cursor)?;
+                self.merged.note(&mut page.items);
+                json(serde_json::to_value(page))
+            }
             ("claude", "history") => json(serde_json::to_value(self.claude.history(id, cursor, since)?)),
             ("claude", "question") => Ok(Reply::Json(Value::Null)),
             _ => Err(Problem::Refused("この機器の node agent では対応していません".to_string())),

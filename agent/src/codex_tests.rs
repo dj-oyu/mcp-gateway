@@ -81,7 +81,7 @@ fn lists_conversations_in_the_common_form() {
                 json!({"id": 1, "result": {"data": []}}), // late, for an earlier call
             ];
             out.extend(reply(m, json!({"nextCursor": "more", "data": [
-                t("a", json!({"type": "idle"}), json!({"name": "名前"})),
+                t("a", json!({"type": "idle"}), json!({"name": "名前", "createdAt": 7, "gitInfo": {"branch": "feat/x", "originUrl": "git@github.com:me/a.git", "sha": "0"}})),
                 t("b", json!({"type": "active", "activeFlags": []}), json!({})),
                 t("c", json!({"type": "active", "activeFlags": ["waitingOnApproval"]}), json!({})),
                 t("d", json!({"type": "notLoaded"}), json!({"cwd": "/home/me"})),
@@ -103,6 +103,8 @@ fn lists_conversations_in_the_common_form() {
         "e 最初の行 site idle false",
         "f 最初の行 site closed false",
     ]);
+    assert_eq!(page.items[0].work, crate::merged::Work::Branch { repo: "me/a".to_string(), branch: "feat/x".to_string(), since: 7 });
+    assert_eq!(page.items[1].work, crate::merged::Work::Unknown);
     assert_eq!((page.next.as_deref(), page.items[0].updated_at), (Some("more"), 1_797_756_784));
     assert_eq!(methods(&seen), ["initialize", "initialized", "thread/list"], "reading never answers or changes anything");
 }

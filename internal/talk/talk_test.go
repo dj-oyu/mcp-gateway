@@ -154,7 +154,7 @@ func TestThePageCanTellThatItIsOld(t *testing.T) {
 
 func TestOnlyTheUsersOwnDevicesGetIn(t *testing.T) {
 	w := newWorld(t)
-	for _, path := range []string{"/", "/app.js", "/app.css"} {
+	for _, path := range []string{"/", "/app.js", "/app.css", "/wave.svg", "/crest.svg"} {
 		w.must(200, "GET", path, nil)
 	}
 	for name, head := range map[string]map[string]string{
