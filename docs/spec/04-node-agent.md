@@ -44,18 +44,22 @@
 - `target_url` へのローカル死活確認（TCP 接続 / ヘルス確認）を数秒間隔で行い、生存時のみ `/mcp/<name>` リバースプロキシ（ローカル `env_file` から読み込んだ `Authorization: Bearer` をホスト内で付与し、秘密キーを Gateway へ送らない）を `POST /internal/register` で広告する。
 - `target_url` が停止した瞬間、TTL 切れを待たず即座に `DELETE /internal/register/<name>` を送信する。
 
-### 2.3 `transport: "http_direct"`（既に Tailnet/LAN で到達可能な HTTP MCP サーバー）
+### 2.3 `transport: "http_direct"`（既に Tailnet/LAN で到達可能な HTTP(S) MCP サーバー）
 ```json
 {
   "name": "pi-sandbox",
   "enabled": true,
   "transport": "http_direct",
-  "advertise_url": "http://<host-tailnet-ip>:18080/mcp",
-  "health_url": "http://127.0.0.1:18080/healthz",
+  "advertise_url": "https://<tailnet-host>:8443/api/mcp",
+  "advertise_ui_url": "https://<tailnet-host>:8443/api/ui/",
+  "env_file": "/etc/mcp-node-agent/remote-mcp.env",
   "ttl_sec": 30
 }
 ```
 - リバースプロキシを挟まず、生存確認できた間だけ `advertise_url` をそのまま `POST /internal/register` で広告する。
+- TCP 死活確認には `health_url` があればその接続先を、なければ `advertise_url` の接続先を使用する。
+- 認証が必要な場合は `env_file`（既定キー `MCP_AUTH_TOKEN`）または `auth_token` で指定し、Gateway のバックエンド認証に渡す。
+- Gateway から Web UI に直接到達できる場合は `advertise_ui_url` を指定する。Node Agent がローカル UI を中継する場合は `ui_url` を使用する。
 
 ## 3. ライフサイクルとホットリロード不変条件（`node_agent.qnt` との対応）
 

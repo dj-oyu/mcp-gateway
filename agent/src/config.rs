@@ -31,6 +31,8 @@ pub struct ServerConfig {
     pub health_url: String,
     #[serde(default)]
     pub ui_url: String,
+    #[serde(default)]
+    pub advertise_ui_url: String,
     #[serde(default = "default_ttl")]
     pub ttl_sec: u32,
 }

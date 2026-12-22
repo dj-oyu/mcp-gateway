@@ -133,9 +133,13 @@ impl NodeAgent {
                 continue;
             };
 
+            let direct = cfg.transport == "http_direct";
             let healthy = match cfg.transport.as_str() {
                 "stdio" => stdio.as_ref().is_some_and(|s| s.is_alive()),
-                "http_proxy" => tcp_health_check(&cfg.target_url, Duration::from_millis(1500)),
+                "http_proxy" => {
+                    cfg.target_url.starts_with("http://")
+                        && tcp_health_check(&cfg.target_url, Duration::from_millis(1500))
+                }
                 "http_direct" => {
                     let target = if cfg.health_url.is_empty() {
                         &cfg.advertise_url
@@ -147,18 +151,31 @@ impl NodeAgent {
                 _ => false,
             };
 
-            if healthy {
-                let adv_url = if cfg.transport == "http_direct" {
+            let direct_token = if direct && healthy {
+                cfg.load_backend_token()
+            } else {
+                None
+            };
+            if healthy && (!direct || cfg.env_file.is_empty() || direct_token.is_some()) {
+                let adv_url = if direct {
                     cfg.advertise_url.clone()
                 } else {
                     format!("{}/mcp/{}", self.cfg.advertise_base_url, cfg.name)
                 };
-                let ui_adv = if cfg.ui_url.is_empty() {
+                let ui_adv = if direct && !cfg.advertise_ui_url.is_empty() {
+                    Some(cfg.advertise_ui_url.clone())
+                } else if cfg.ui_url.is_empty() {
                     None
                 } else {
                     Some(format!("{}/ui/{}", self.cfg.advertise_base_url, cfg.name))
                 };
-                match self.send_register(&cfg.name, &adv_url, ui_adv.as_deref(), cfg.effective_ttl()) {
+                match self.send_register(
+                    &cfg.name,
+                    &adv_url,
+                    ui_adv.as_deref(),
+                    direct_token.as_deref(),
+                    cfg.effective_ttl(),
+                ) {
                     Ok(()) => {
                         if let Ok(mut m) = self.entries.lock() {
                             if let Some(e) = m.get_mut(&name) {
@@ -328,6 +345,7 @@ impl NodeAgent {
         name: &str,
         adv_url: &str,
         ui_url: Option<&str>,
+        auth_token: Option<&str>,
         ttl_sec: u32,
     ) -> Result<(), String> {
         let url = format!("{}/internal/register", self.cfg.gateway_url);
@@ -338,6 +356,9 @@ impl NodeAgent {
         });
         if let Some(u) = ui_url {
             payload["ui_url"] = json!(u);
+        }
+        if let Some(token) = auth_token {
+            payload["auth_token"] = json!(token);
         }
         let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
 
@@ -375,6 +396,74 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn https_direct_registers_token_and_ui_and_unmounts_when_unreachable() {
+        let conf_dir = std::env::temp_dir().join(format!(
+            "mcp-node-agent-direct-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&conf_dir).unwrap();
+        let env_file = conf_dir.join("backend.env");
+        fs::write(&env_file, "MCP_AUTH_TOKEN=example-test-key\n").unwrap();
+        let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = backend.local_addr().unwrap();
+        let url = format!("https://{address}/api/mcp");
+        let ui = format!("https://{address}/api/ui/");
+        let config = conf_dir.join("direct.json");
+        fs::write(
+            &config,
+            json!({
+                "name": "direct-backend",
+                "transport": "http_direct",
+                "advertise_url": url,
+                "advertise_ui_url": ui,
+                "env_file": env_file,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let gw = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gateway_url = format!("http://{}", gw.local_addr().unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            for mut stream in gw.incoming().take(2).flatten() {
+                let request = read_request(&stream).unwrap();
+                let _ = write_response(&mut stream, &HttpResponse::text(204, ""));
+                sender.send(request).unwrap();
+            }
+        });
+        let agent = NodeAgent::new(AgentConfig {
+            gateway_url,
+            internal_token: "test-registry-key".into(),
+            listen_addr: "127.0.0.1:0".into(),
+            advertise_base_url: "http://127.0.0.1:9800".into(),
+            conf_dir: conf_dir.clone(),
+            reconcile_interval_secs: 2,
+            heartbeat_interval_secs: 10,
+            hook: None,
+        });
+        agent.reconcile();
+        agent.sync_heartbeats();
+        let request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/internal/register");
+        let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(payload["url"], url);
+        assert_eq!(payload["ui_url"], ui);
+        assert_eq!(payload["auth_token"], "example-test-key");
+
+        drop(backend);
+        agent.sync_heartbeats();
+        let request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(request.method, "DELETE");
+        assert_eq!(request.path, "/internal/register/direct-backend");
+        server.join().unwrap();
+        fs::remove_file(config).unwrap();
+        fs::remove_file(env_file).unwrap();
+        fs::remove_dir(conf_dir).unwrap();
+    }
 
     #[test]
     fn hot_reload_stdio_and_http_proxy_with_env_file() {
