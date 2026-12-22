@@ -33,6 +33,10 @@ mcp-talk-admin enroll
 
 会話から送った画像は、送り先の機器の `~/.mcp-node-agent/images` に 30 日だけ残る。
 
+端末の Claude Code へ返信できるのは、Linux の tmux の中で開かれ、入力を待っている会話だけである（Claude Code 2.1.275 以降。[仕様 §3.1](../../docs/spec/07-conversation.md)）。`/clear`・`/compact`・`/resume`・`/rename`・`/plan`・`/init`・`/quit` も送れる。
+
+端末の Antigravity（`agy`）の会話は、読むことだけできる。返信するには、その端末で `/remote-control` をオンにして公式の画面を使う。
+
 マージ済みの会話に「一区切り」の印（波の模様）を付けるには、その機器で `gh auth login` を済ませておく。なくても、ほかの機能は動く。
 
 ## 「ベル」から会話を開く

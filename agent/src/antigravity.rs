@@ -273,7 +273,6 @@ impl Antigravity {
         }
     }
 
-    /// One page, oldest first. `cursor` is the entry that the page after it begins with.
     pub fn history(&self, id: &str, cursor: Option<&str>, since: Option<&str>) -> Result<Page<Entry>, Problem> {
         plain(id)?;
         // Asked first: "idle" must not arrive together with entries from before the end.
@@ -281,11 +280,7 @@ impl Antigravity {
             None => Some(conversation(&self.read("/get", &json!({"id": id}))?)),
             Some(_) => None,
         };
-        let mut all = self.record(id)?;
-        if let Some(c) = cursor {
-            let end = all.iter().position(|e| e.id == c).ok_or_else(|| refused("記録が変わりました。読み込み直してください"))?;
-            all.truncate(end);
-        }
+        let all = self.record(id)?;
         if let Some(c) = &mut now
             && c.state == "active"
             && all.last().is_some_and(|e| e.status == "inProgress" && ASKING.contains(&e.text.as_str()))
@@ -295,15 +290,7 @@ impl Antigravity {
         if let Some(c) = &mut now {
             c.model = all.iter().rev().find(|e| e.kind == "assistant" && !e.model.is_empty()).map(|e| e.model.clone()).unwrap_or_default();
         }
-        let mut start = all.len().saturating_sub(ENTRIES);
-        if cursor.is_none()
-            && let Some(i) = since.and_then(|s| all[start..].iter().position(|e| e.id == s))
-        {
-            start += i;
-        }
-        let items = all.split_off(start);
-        let next = if start > 0 { items.first().map(|e| e.id.clone()) } else { None };
-        Ok(Page { items, next, conversation: now, waiting: Vec::new(), record: None })
+        page(all, now, cursor, since)
     }
 
     pub fn models(&self) -> Vec<Model> {
@@ -334,16 +321,33 @@ impl Antigravity {
         };
         let why = String::from_utf8_lossy(&r.body).trim().to_string();
         match r.status {
-            200 => Ok(Sent { outcome: "submitted", why: String::new() }),
+            200 => Ok(Sent::done()),
             409 => Err(refused(why)),
             404 => Err(refused("モデルを変えるには、その機器の Antigravity を起動し直してください")),
-            _ => Ok(Sent { outcome: "unknown", why }),
+            _ => Ok(Sent::unknown(why)),
         }
     }
 }
 
+/// One page, oldest first. `cursor` is the entry that the page after it begins with.
+pub fn page(mut all: Vec<Entry>, now: Option<Conversation>, cursor: Option<&str>, since: Option<&str>) -> Result<Page<Entry>, Problem> {
+    if let Some(c) = cursor {
+        let end = all.iter().position(|e| e.id == c).ok_or_else(|| refused("記録が変わりました。読み込み直してください"))?;
+        all.truncate(end);
+    }
+    let mut start = all.len().saturating_sub(ENTRIES);
+    if cursor.is_none()
+        && let Some(i) = since.and_then(|s| all[start..].iter().position(|e| e.id == s))
+    {
+        start += i;
+    }
+    let items = all.split_off(start);
+    let next = if start > 0 { items.first().map(|e| e.id.clone()) } else { None };
+    Ok(Page { items, next, conversation: now, waiting: Vec::new(), record: None })
+}
+
 /// While one of these waits, only the screen of the app can answer.
-const ASKING: [&str; 2] = ["ask_question", "ask_custom_permission"];
+pub const ASKING: [&str; 2] = ["ask_question", "ask_custom_permission"];
 
 fn conversation(c: &Value) -> Conversation {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
@@ -424,7 +428,7 @@ fn notice(text: &str) -> Entry {
 
 /// The record has one line for each step. The results of the calls of a step follow it in their order.
 /// Steps that are unknown are left out, and so is what the AI only thinks.
-fn entries(raw: &str) -> Vec<Entry> {
+pub fn entries(raw: &str) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     let mut turn = "start".to_string();
     let mut open: VecDeque<usize> = VecDeque::new(); // calls without a result

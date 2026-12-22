@@ -401,9 +401,9 @@ impl Codex {
         }
         go()?;
         match self.call(Method::QueueDelete, json!({"threadId": id, "queuedSubmissionId": item})) {
-            Ok(r) if r["deleted"] == true => Ok(Sent { outcome: "submitted", why: String::new() }),
+            Ok(r) if r["deleted"] == true => Ok(Sent::done()),
             Ok(_) => Err(over()),
-            Err(Problem::Offline(why)) => Ok(Sent { outcome: "unknown", why: format!("Codex から返事がありません（{why}）") }),
+            Err(Problem::Offline(why)) => Ok(Sent::unknown(format!("Codex から返事がありません（{why}）"))),
             Err(other) => Err(other),
         }
     }
@@ -481,12 +481,12 @@ impl Codex {
             let mut told = send(&self.out, 0x1, json!({"id": r["id"], "result": result}).to_string().as_bytes()).is_ok();
             while told {
                 match self.heard.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                    Ok(v) if settled(&v) => return Ok(Sent { outcome: "submitted", why: String::new() }),
+                    Ok(v) if settled(&v) => return Ok(Sent::done()),
                     Ok(_) => {}
                     Err(_) => told = false,
                 }
             }
-            Ok(Sent { outcome: "unknown", why: "Codex から返事がありません".to_string() })
+            Ok(Sent::unknown("Codex から返事がありません".to_string()))
         });
         self.leave(seen.conversation);
         sent
@@ -530,8 +530,8 @@ impl Codex {
     /// Never tried again. Without an answer nobody knows whether it happened.
     fn once(&mut self, method: Method, params: Value) -> Result<Sent, Problem> {
         match self.call(method, params) {
-            Ok(_) => Ok(Sent { outcome: "submitted", why: String::new() }),
-            Err(Problem::Offline(why)) => Ok(Sent { outcome: "unknown", why: format!("Codex から返事がありません（{why}）") }),
+            Ok(_) => Ok(Sent::done()),
+            Err(Problem::Offline(why)) => Ok(Sent::unknown(format!("Codex から返事がありません（{why}）"))),
             Err(other) => Err(other),
         }
     }

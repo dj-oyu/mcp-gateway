@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS events (at INTEGER NOT NULL, what TEXT NOT NULL, deta
 	for _, c := range [][3]string{ // added later
 		{"nodes", "label", `TEXT NOT NULL DEFAULT ''`},
 		{"sends", "images", `INTEGER NOT NULL DEFAULT 0`},
+		{"sends", "next", `TEXT NOT NULL DEFAULT ''`},
 	} {
 		var there bool
 		err = db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&there)

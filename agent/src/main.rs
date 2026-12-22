@@ -1,4 +1,5 @@
 mod agent;
+mod agy;
 mod antigravity;
 mod apps;
 mod attention;
@@ -12,6 +13,7 @@ mod merged;
 mod stdio;
 mod rollout;
 mod talk;
+mod terminal;
 mod talk_link;
 mod ws;
 

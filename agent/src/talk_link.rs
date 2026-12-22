@@ -1,6 +1,7 @@
 //! The connection to mcp-talk (docs/spec/07-conversation.md §4.2). This machine calls out and opens
 //! no port. It is off until `mcp-node-agent talk enable`, and `talk disable` works without the server.
 
+use crate::agy::Agy;
 use crate::antigravity::Antigravity;
 use crate::attention::{tell, write_private};
 use crate::claude::Claude;
@@ -163,6 +164,7 @@ pub fn status() -> String {
 struct Apps {
     codex: Option<Codex>,
     antigravity: Antigravity,
+    agy: Agy,
     claude: Claude,
     models: Models,
     merged: Merged,
@@ -249,12 +251,27 @@ impl Apps {
                 tell(id, "Web からの返信", if pick.model.is_empty() { "離れた端末から、Antigravity の会話に文章を送りました" } else { &picked });
                 json(serde_json::to_value(sent))
             }
+            ("antigravity-cli", "conversations") => json(serde_json::to_value(self.agy.conversations(cursor)?)),
+            ("antigravity-cli", "history") => json(serde_json::to_value(self.agy.history(id, cursor, since)?)),
+            ("antigravity-cli", "question") => Ok(Reply::Json(Value::Null)), // only read
             ("claude", "conversations") => {
                 let mut page = self.claude.conversations(cursor)?;
                 self.merged.note(&mut page.items);
                 json(serde_json::to_value(page))
             }
             ("claude", "history") => json(serde_json::to_value(self.claude.history(id, cursor, since)?)),
+            ("claude", "models") => Ok(Reply::Json(json!([]))), // it stays as it is
+            ("claude", "send") => {
+                let seen = Seen { conversation: id, turn: &ask.turn, busy: ask.busy };
+                let go = || last_word(enabled(), received.elapsed(), &link_file().with_file_name("talk-sent.txt"), &ask.id);
+                let sent = self.claude.reply(&seen, &ask.text, &pick, &go)?;
+                tell(id, "Web からの返信", match crate::terminal::command(&ask.text) {
+                    // Only the name: the rest may be private.
+                    Some(_) => format!("離れた端末から、Claude Code の {} を実行しました", ask.text.split_whitespace().next().unwrap_or_default()),
+                    None => "離れた端末から、Claude Code の会話に文章を送りました".to_string(),
+                }.as_str());
+                json(serde_json::to_value(sent))
+            }
             ("claude", "question") => Ok(Reply::Json(Value::Null)),
             _ => Err(Problem::Refused("この機器の node agent では対応していません".to_string())),
         }
