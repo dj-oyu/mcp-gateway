@@ -7,6 +7,7 @@ mod codex;
 mod config;
 mod hook;
 mod http1;
+mod images;
 mod stdio;
 mod rollout;
 mod talk;

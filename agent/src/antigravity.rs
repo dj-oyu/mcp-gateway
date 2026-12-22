@@ -359,6 +359,7 @@ fn conversation(c: &Value) -> Conversation {
         state,
         can_reply: true,
         can_queue: false,
+        takes_images: false, // agentapi has only words
         question: false,
         url: String::new(),
         model: String::new(), // only its record tells

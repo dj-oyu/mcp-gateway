@@ -60,6 +60,9 @@ pub struct Conversation {
     /// Not open where it could be answered directly, but a message may wait for its turn.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_queue: bool,
+    /// Pictures can go with a message. The page offers none otherwise: an old agent would drop them silently.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_images: bool,
     /// Blocked by a question, which can be answered from elsewhere. Permissions cannot.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub question: bool,

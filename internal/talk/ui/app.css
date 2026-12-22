@@ -53,6 +53,11 @@ h1:focus, .entries > :focus:not(:focus-visible) { outline: none; }
 .rules.warn { color: var(--wait); }
 .write { display: flex; gap: .5rem; align-items: flex-end; }
 .write button { flex: none; }
+.write .quiet { padding: .5rem .75rem; }
+.shots { display: flex; gap: .5rem; margin: 0 0 .5rem; }
+.shot { flex: 0 1 25%; min-width: 0; display: grid; gap: .25rem; }
+.shot img { width: 100%; height: 4.5rem; object-fit: cover; border: 1px solid var(--line); border-radius: 10px; }
+.shot button { padding: .25rem; font-size: .875rem; }
 #reply > .danger { margin-top: .5rem; min-height: 44px; }
 h2 { font-size: 1rem; margin: 0 0 .5rem; }
 section > div:not(:empty) { margin-top: 1rem; }

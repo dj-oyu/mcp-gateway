@@ -4,9 +4,10 @@
 use crate::antigravity::Antigravity;
 use crate::attention::{tell, write_private};
 use crate::claude::Claude;
-use crate::codex::{Codex, Seen};
+use crate::codex::{Codex, Say, Seen};
 use crate::hook::{door_file, home_dir};
 use crate::http1::{HttpResponse, parse_http_url, send_http_request};
+use crate::images;
 use crate::rollout::Models;
 use crate::talk::{Answer, Image, Pick, Problem};
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,8 @@ struct Ask {
     answers: Vec<Answer>,
     model: String,
     effort: String,
+    /// In base64.
+    images: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -189,6 +192,9 @@ impl Apps {
         let json = |v: serde_json::Result<Value>| v.map(Reply::Json).map_err(|e| Problem::Refused(e.to_string()));
         let pick = Pick { model: &ask.model, effort: &ask.effort };
         let picked = format!("離れた端末から、モデルを {} に変えて文章を送りました", [pick.model, pick.effort].join(" ").trim());
+        if !ask.images.is_empty() && !matches!((ask.client.as_str(), ask.op.as_str()), ("codex", "send" | "queue")) {
+            return Err(Problem::Refused("この会話には、画像を送れません".to_string()));
+        }
         match (ask.client.as_str(), ask.op.as_str()) {
             ("codex", "conversations") => json(serde_json::to_value(self.codex(|c| c.conversations(cursor, &home_dir()))?)),
             ("codex", "history") => {
@@ -203,23 +209,27 @@ impl Apps {
             ("codex", "send" | "stop" | "answer" | "queue" | "unqueue") => {
                 let seen = Seen { conversation: id, turn: &ask.turn, busy: ask.busy };
                 let go = || last_word(enabled(), received.elapsed(), &link_file().with_file_name("talk-sent.txt"), &ask.id);
+                let saved = images::save(&images::folder(), &ask.images)?;
+                let say = || Say { text: &ask.text, images: &saved };
                 // Connecting again is fine up to `go`. After it, no error is "offline".
                 let sent = self.codex(|c| match ask.op.as_str() {
                     "stop" => c.stop(&seen, &go),
-                    "queue" => c.queue(&seen, &ask.text, &ask.id, &go),
+                    "queue" => c.queue(&seen, say(), &ask.id, &go),
                     "unqueue" => c.unqueue(id, &ask.item, &go),
                     "answer" => c.answer(&seen, &ask.item, &ask.answers, &ask.id, &go),
-                    _ => c.reply(&seen, &ask.text, &pick, &ask.id, &go),
-                })?;
+                    _ => c.reply(&seen, say(), &pick, &ask.id, &go),
+                }).inspect_err(|_| images::remove(&saved))?;
                 // Told by this machine, so that a server in the wrong hands cannot hide it.
-                tell(id, "Web からの返信", match ask.op.as_str() {
+                let told = match ask.op.as_str() {
                     "stop" => "離れた端末から、Codex の作業を止めました",
                     "answer" => "離れた端末から、Codex の質問に答えました",
                     "queue" => "離れた端末から、Codex の会話の順番待ちに文章を入れました",
                     "unqueue" => "離れた端末から、Codex の順番待ちの文章を取り消しました",
                     _ if !pick.model.is_empty() => &picked,
                     _ => "離れた端末から、Codex の会話に文章を送りました",
-                });
+                };
+                let with = if saved.is_empty() { String::new() } else { format!("（画像 {} 枚つき）", saved.len()) };
+                tell(id, "Web からの返信", &format!("{told}{with}"));
                 json(serde_json::to_value(sent))
             }
             ("antigravity", "conversations") => json(serde_json::to_value(self.antigravity.conversations(cursor)?)),
@@ -296,7 +306,12 @@ pub fn start() {
         let file = link_file();
         let mut apps = Apps::default();
         let (mut current, mut removed, mut failures) = (None, false, 0u32);
+        let mut swept: Option<Instant> = None;
         loop {
+            if swept.is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 60 * 60)) {
+                images::sweep(&images::folder());
+                swept = Some(Instant::now());
+            }
             let link = read_link(&file);
             if link != current {
                 match &link {

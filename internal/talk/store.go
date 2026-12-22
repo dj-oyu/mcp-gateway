@@ -107,14 +107,19 @@ CREATE TABLE IF NOT EXISTS events (at INTEGER NOT NULL, what TEXT NOT NULL, deta
 		_ = db.Close()
 		return nil, fmt.Errorf("talk store: %w", err)
 	}
-	var labelled bool // added later
-	err = db.QueryRow(`SELECT count(*) FROM pragma_table_info('nodes') WHERE name = 'label'`).Scan(&labelled)
-	if err == nil && !labelled {
-		_, err = db.Exec(`ALTER TABLE nodes ADD COLUMN label TEXT NOT NULL DEFAULT ''`)
-	}
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("talk store: %w", err)
+	for _, c := range [][3]string{ // added later
+		{"nodes", "label", `TEXT NOT NULL DEFAULT ''`},
+		{"sends", "images", `INTEGER NOT NULL DEFAULT 0`},
+	} {
+		var there bool
+		err = db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&there)
+		if err == nil && !there {
+			_, err = db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` ` + c[2])
+		}
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("talk store: %w", err)
+		}
 	}
 	return &store{db: db, now: now}, nil
 }

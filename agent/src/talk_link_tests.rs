@@ -70,6 +70,11 @@ fn only_listed_requests_are_answered() {
         let ask = Ask { op: op.to_string(), client: client.to_string(), ..Ask::default() };
         assert!(matches!(Apps::default().answer(&ask, &|| true), Err(Problem::Refused(_))), "{client} {op}");
     }
+    // Where pictures cannot go, the words do not go without them.
+    for (client, op) in [("antigravity", "send"), ("codex", "stop"), ("codex", "answer"), ("codex", "history"), ("claude", "send")] {
+        let ask = Ask { op: op.to_string(), client: client.to_string(), images: vec!["/9j/".to_string()], ..Ask::default() };
+        assert!(matches!(Apps::default().answer(&ask, &|| true), Err(Problem::Refused(why)) if why.contains("画像を送れません")), "{client} {op}");
+    }
     assert_eq!(envelope(Problem::Offline("x".to_string())), json!({"problem": {"kind": "offline", "why": "x"}}));
 }
 

@@ -16,6 +16,8 @@ const (
 	handedLife = 30 * time.Second // without word from the machine after that, nobody knows
 	sendWait   = 15 * time.Second // how long the page waits in one call
 	maxMessage = 32 << 10
+	maxPicture = 700 << 10 // so that all of them fit into one answer that a machine reads (agent/src/images.rs)
+	maxShown   = 4
 )
 
 var (
@@ -41,7 +43,7 @@ var sendOps = map[string]struct{ text, item, answers, model bool }{
 	"unqueue": {item: true},
 }
 
-// A send is one message, one answer, or one request to stop. Its text is never written here: it is in RAM
+// A send is one message, one answer, or one request to stop. Its text and pictures are never written here: they are in RAM
 // until the machine has it.
 type send struct {
 	ID     string `json:"id"`
@@ -51,6 +53,7 @@ type send struct {
 	Conv   string `json:"conversation"`
 	By     string `json:"by"` // the name of the passkey
 	Chars  int    `json:"chars"`
+	Images int    `json:"images,omitempty"`
 	At     int64  `json:"at"`
 	// "queued" | "handed" | "submitted" | "refused" | "expired" | "cancelled" | "unknown"
 	State string `json:"state"`
@@ -63,14 +66,14 @@ CREATE TABLE IF NOT EXISTS sends (
   client TEXT NOT NULL, conversation TEXT NOT NULL, chars INTEGER NOT NULL, at INTEGER NOT NULL,
   handed_at INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'queued', why TEXT NOT NULL DEFAULT '');`
 
-const sendColumns = `SELECT s.id, s.op, s.node, s.client, s.conversation, coalesce(p.name, ''), s.chars, s.at, s.handed_at,
+const sendColumns = `SELECT s.id, s.op, s.node, s.client, s.conversation, coalesce(p.name, ''), s.chars, s.images, s.at, s.handed_at,
 	s.state, s.why FROM sends s LEFT JOIN passkeys p ON p.id = s.key `
 
 // shown turns silence into a word: time alone ends what is queued or handed.
 func (s *store) shown(scan func(...any) error) (send, error) {
 	var v send
 	var handed int64
-	err := scan(&v.ID, &v.Op, &v.Node, &v.Client, &v.Conv, &v.By, &v.Chars, &v.At, &handed, &v.State, &v.Why)
+	err := scan(&v.ID, &v.Op, &v.Node, &v.Client, &v.Conv, &v.By, &v.Chars, &v.Images, &v.At, &handed, &v.State, &v.Why)
 	now := s.now().UnixMilli()
 	switch {
 	case v.State == "queued" && now-v.At > queueLife.Milliseconds():
@@ -116,8 +119,8 @@ func (s *store) accept(v *session, r *request, node string) (fresh bool, err err
 		if err := run(tx, `DELETE FROM sends WHERE at < ?`, now-(90*24*time.Hour).Milliseconds()); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`INSERT OR IGNORE INTO sends (id, session, key, op, node, client, conversation, chars, at)
-			VALUES (?,?,?,?,?,?,?,?,?)`, r.ID, v.hash, v.Key, r.Op, node, r.Client, r.Conv, chars, now)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO sends (id, session, key, op, node, client, conversation, chars, images, at)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`, r.ID, v.hash, v.Key, r.Op, node, r.Client, r.Conv, chars, len(r.Images), now)
 		if err != nil {
 			return err
 		}
@@ -188,13 +191,15 @@ func (s *Service) sendTo(op string) handler {
 			Answers  []said `json:"answers"`
 			Model    string `json:"model"`
 			Effort   string `json:"effort"`
-		}](w, r, 256<<10)
+			// In base64.
+			Images [][]byte `json:"images"`
+		}](w, r, 256<<10+maxShown*maxPicture/3*4)
 		if err != nil {
 			return nil, err
 		}
 		node := r.PathValue("node")
 		q := request{ID: in.ID, Op: op, Client: r.PathValue("client"), Conv: r.PathValue("conversation"), Turn: in.Seen, Busy: in.Busy, Text: in.Text,
-			Item: in.Question + in.Waiting, Answers: in.Answers, Model: in.Model, Effort: in.Effort}
+			Item: in.Question + in.Waiting, Answers: in.Answers, Model: in.Model, Effort: in.Effort, Images: in.Images}
 		size := len(q.Text)
 		for _, a := range q.Answers {
 			size += len(a.ID) + len(a.Choice) + len(a.Note)
@@ -202,15 +207,22 @@ func (s *Service) sendTo(op string) handler {
 		switch {
 		case !nameRe.MatchString(node), !nameRe.MatchString(q.Client), !convRe.MatchString(q.Conv):
 			return nil, errUnknown
-		case !sendRe.MatchString(q.ID), !itemRe.MatchString(q.Turn), !must.text && q.Text != "",
+		case !sendRe.MatchString(q.ID), !itemRe.MatchString(q.Turn), !must.text && (q.Text != "" || len(q.Images) > 0),
 			in.Question != "" && !must.answers, in.Waiting != "" && must.answers,
 			must.item != (q.Item != ""), must.answers != (len(q.Answers) > 0), q.Item != "" && !itemRe.MatchString(q.Item),
 			q.Model != "" && (!must.model || q.Busy || !modelRe.MatchString(q.Model)), q.Effort != "" && (q.Model == "" || !effortRe.MatchString(q.Effort)):
 			return nil, fail(http.StatusBadRequest, "要求の形式が正しくありません")
-		case must.text && strings.TrimSpace(q.Text) == "":
+		case must.text && strings.TrimSpace(q.Text) == "" && len(q.Images) == 0:
 			return nil, fail(http.StatusBadRequest, "文章が空です")
 		case size > maxMessage:
 			return nil, fail(http.StatusRequestEntityTooLarge, "文章が長すぎます（32 KiB まで）")
+		case len(q.Images) > maxShown:
+			return nil, fail(http.StatusRequestEntityTooLarge, "画像は一度に 4 枚までです")
+		}
+		for _, i := range q.Images { // the page draws every picture anew, always as JPEG
+			if len(i) > maxPicture || http.DetectContentType(i) != "image/jpeg" {
+				return nil, fail(http.StatusBadRequest, "画像が大きすぎるか、形式が正しくありません")
+			}
 		}
 		if known, err := s.store.send(q.ID); err == nil {
 			return known, nil

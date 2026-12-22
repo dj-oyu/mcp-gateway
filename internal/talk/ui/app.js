@@ -24,7 +24,7 @@ let latest = version, acting = 0;
 
 function unsaved() {
   const fields = [...document.querySelectorAll('input, textarea')];
-  return acting > 0 || [...document.querySelectorAll('select')].some((s) => s.value) || [...drafts.values()].some((t) => t.trim()) || !getSelection().isCollapsed
+  return acting > 0 || [...document.querySelectorAll('select')].some((s) => s.value) || [...drafts.values()].some((t) => t.trim()) || [...shots.values()].some((all) => all.length) || !getSelection().isCollapsed
     || fields.some((f) => f === document.activeElement || f.value !== f.defaultValue || f.checked !== f.defaultChecked);
 }
 
@@ -292,7 +292,7 @@ async function settings() {
       me.sends.length ? el('ul', {}, ...me.sends.map((s) => el('li', {},
         el('div', {},
           el('a', { href: `/c/${s.node}/${s.client}/${s.conversation}`, textContent: `${labelOf(s.node)} の ${apps[s.client]?.name || s.client}` }),
-          `: ${{ stop: '作業を止める', answer: '質問への答え', unqueue: '順番待ちの取り消し' }[s.op] || s.chars + ' 文字'}`,
+          `: ${{ stop: '作業を止める', answer: '質問への答え', unqueue: '順番待ちの取り消し' }[s.op] || [s.images && `画像 ${s.images} 枚`, s.chars && `${s.chars} 文字`].filter(Boolean).join('と ')}`,
           el('div', { className: 'soft', textContent: `${when(s.at)}／${s.by || '失効した端末'}／${outcomeOf(s)}` })))))
         : el('p', { className: 'soft', textContent: 'まだありません。文章そのものは、ここには残りません。' })),
     el('section', {},
@@ -657,7 +657,101 @@ function drawEntry(path, e) {
 }
 
 // What is being written stays in memory only, like the list.
-const drafts = new Map();
+const drafts = new Map(), shots = new Map();
+
+const maxShots = 4, maxShot = 700 * 1024; // as in send.go
+
+// Draws a picture anew, which leaves out where it was taken, and makes it small enough to send.
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = el('img', { src: url });
+    await img.decode();
+    const long = Math.max(img.naturalWidth, img.naturalHeight), canvas = el('canvas');
+    for (const side of [2048, 1600, 1200, 800]) {
+      const scale = Math.min(1, side / long);
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const c = canvas.getContext('2d');
+      c.fillStyle = '#fff'; // JPEG has no transparency
+      c.fillRect(0, 0, canvas.width, canvas.height);
+      c.drawImage(img, 0, 0, canvas.width, canvas.height);
+      for (const quality of [.85, .7, .5]) {
+        const blob = await new Promise((done) => canvas.toBlob(done, 'image/jpeg', quality));
+        if (blob && blob.size <= maxShot) return { id: newId(), blob, data: toBase64(await blob.arrayBuffer()) };
+      }
+    }
+  } catch { /* said below */ } finally {
+    URL.revokeObjectURL(url);
+  }
+  throw new Failure(0, `「${file.name}」は画像として読めません。`);
+}
+
+// The pictures that go with the next message.
+function shotPicker(tell) {
+  const here = location.pathname;
+  const get = () => shots.get(here) || [];
+  const input = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  const row = el('div', { className: 'shots', hidden: true });
+  let reading = false, can = false;
+  const button = el('button', { type: 'button', className: 'quiet', textContent: '画像' });
+  button.setAttribute('aria-label', '画像を選ぶ');
+  const draw = () => {
+    row.hidden = !can || !get().length;
+    button.hidden = !can;
+    button.disabled = reading || get().length >= maxShots;
+  };
+  const add = (s) => {
+    const url = URL.createObjectURL(s.blob);
+    pictureUrls.push(url);
+    const off = el('button', { type: 'button', className: 'quiet', textContent: '外す' });
+    const cell = el('div', { className: 'shot' }, el('img', { src: url, alt: '送る画像' }), off);
+    off.addEventListener('click', () => {
+      shots.set(here, get().filter((x) => x !== s));
+      cell.remove();
+      tell('');
+      draw();
+    });
+    row.append(cell);
+  };
+  button.addEventListener('click', () => input.click());
+  input.addEventListener('change', async () => {
+    const files = [...input.files], room = maxShots - get().length;
+    input.value = '';
+    reading = true;
+    acting++; // the page must not load itself anew meanwhile
+    tell('画像を準備しています…');
+    draw();
+    let why = files.length > room ? `画像は一度に ${maxShots} 枚までです。` : '';
+    for (const f of files.slice(0, room)) {
+      try {
+        const s = await shrink(f);
+        shots.set(here, [...get(), s]);
+        if (row.isConnected) add(s);
+      } catch (e) {
+        why = e.message;
+      }
+    }
+    acting--;
+    reading = false;
+    tell(why);
+    draw();
+  });
+  get().forEach(add);
+  return {
+    row, input, button, get,
+    busy: () => reading,
+    clear: () => {
+      shots.delete(here);
+      row.replaceChildren();
+      draw();
+    },
+    show: (yes) => {
+      can = yes;
+      draw();
+    },
+  };
+}
 
 const outcomes = {
   queued: '機器の受け取りを待っています…',
@@ -834,7 +928,7 @@ function replyBox(path, app, now) {
   const told = el('p', { className: 'told' }), rules = el('p', { className: 'soft rules' });
   told.setAttribute('role', 'status');
   let pending = null, rulesFor = '';
-  const models = modelPicker(path);
+  const models = modelPicker(path), pics = shotPicker((t) => { told.textContent = t; });
 
   const fit = () => {
     box.style.height = 'auto';
@@ -861,8 +955,9 @@ function replyBox(path, app, now) {
   };
   const send = act(el('button', { type: 'button', textContent: '送る' }), async () => {
     const { turn, state, unread } = now();
-    const text = box.value.trim();
-    if (!text) return box.focus();
+    const text = box.value.trim(), images = pics.button.hidden ? [] : pics.get();
+    if (pics.busy()) return;
+    if (!text && !images.length) return box.focus();
     if (unread) {
       told.textContent = '新しい続きがあります。読んでから、もう一度押してください。';
       toEnd();
@@ -870,9 +965,9 @@ function replyBox(path, app, now) {
     }
     // The same text after a failure is the same message, so that it cannot arrive twice.
     const op = state === 'closed' ? 'queue' : 'send', picked = op === 'send' && state === 'idle' ? models.get() : {};
-    const same = JSON.stringify([text, picked]);
+    const same = JSON.stringify([text, picked, images.map((i) => i.id)]);
     if (pending?.same !== same) {
-      pending = { same, op, body: { id: newId(), text, seen: turn, busy: state === 'active', ...picked } };
+      pending = { same, op, body: { id: newId(), text, seen: turn, busy: state === 'active', ...picked, ...(images.length ? { images: images.map((i) => i.data) } : {}) } };
     }
     const pressed = performance.now();
     const result = await submit(pending.op, pending.body);
@@ -881,6 +976,7 @@ function replyBox(path, app, now) {
     drafts.delete(here);
     box.value = '';
     models.clear();
+    pics.clear();
     fit();
     if (touched > pressed) return;
     follow(8000); // until it is in the conversation
@@ -902,7 +998,7 @@ function replyBox(path, app, now) {
   box.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) send.click();
   });
-  reply.replaceChildren(told, rules, models.box, el('div', { className: 'write' }, box, send), stop);
+  reply.replaceChildren(told, rules, models.box, pics.row, el('div', { className: 'write' }, pics.button, box, send), pics.input, stop);
 
   const show = (c, turn) => {
     const writes = !!turn && (c.can_queue || c.can_reply && ['idle', 'active'].includes(c.state)), works = !!app.stops && (c.state === 'active' || c.state === 'blocked');
@@ -910,6 +1006,7 @@ function replyBox(path, app, now) {
     reply.hidden = !writes && !works;
     box.parentNode.hidden = rules.hidden = !writes;
     stop.hidden = !works;
+    pics.show(writes && !!c.takes_images);
     models.show(c, turn, writes && !c.can_queue && c.state === 'idle');
     send.textContent = c.state === 'active' ? '追加' : '送る';
     if (first && !reply.hidden) fit();

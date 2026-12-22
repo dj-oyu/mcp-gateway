@@ -97,6 +97,7 @@ impl Claude {
             state,
             can_reply: false,
             can_queue: false,
+            takes_images: false,
             question: false,
             url: remote.map(|s| format!("https://claude.ai/code/{s}")).unwrap_or_default(),
             model: String::new(), // nothing is sent from here

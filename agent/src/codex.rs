@@ -88,6 +88,30 @@ pub struct Seen<'a> {
     pub busy: bool,
 }
 
+/// A message: words, pictures of this machine by their paths, or both.
+pub struct Say<'a> {
+    pub text: &'a str,
+    pub images: &'a [String],
+}
+
+impl<'a> From<&'a str> for Say<'a> {
+    fn from(text: &'a str) -> Self {
+        Say { text, images: &[] }
+    }
+}
+
+impl Say<'_> {
+    /// In the order in which the terminal of Codex sends them.
+    fn input(&self) -> Result<Value, Problem> {
+        let mut all: Vec<Value> = self.images.iter().map(|p| json!({"type": "localImage", "path": p})).collect();
+        if all.is_empty() || !self.text.trim().is_empty() {
+            sendable(self.text)?;
+            all.push(json!({"type": "text", "text": self.text, "text_elements": []}));
+        }
+        Ok(Value::Array(all))
+    }
+}
+
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 
 pub struct Codex {
@@ -302,12 +326,11 @@ impl Codex {
         Ok(conversation(&r["thread"], ""))
     }
 
-    /// Sends a text, or adds it to the work in progress. `go` is asked last, right before the one
+    /// Sends a message, or adds it to the work in progress. `go` is asked last, right before the one
     /// call that counts: an error before it means that nothing was sent.
-    pub fn reply(&mut self, seen: &Seen, text: &str, pick: &Pick, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
-        sendable(text)?;
+    pub fn reply<'a>(&mut self, seen: &Seen, say: impl Into<Say<'a>>, pick: &Pick, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        let input = say.into().input()?;
         let state = self.check(seen)?;
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
         let mut ask = json!({"threadId": seen.conversation, "input": input, "clientUserMessageId": format!("{OURS}{key}")});
         let method = match (state.state, seen.busy) {
             ("blocked", _) => return Err(Problem::Refused("確認待ちになっています。その機器の画面で答えてください".to_string())),
@@ -340,7 +363,10 @@ impl Codex {
         };
         let said = |w: &Value| {
             let all = w["input"].as_array().into_iter().flatten();
-            all.map(|c| c["text"].as_str().unwrap_or("（文章以外）")).collect::<Vec<_>>().join("\n")
+            all.map(|c| match c["type"].as_str() {
+                Some("image" | "localImage") => "（画像）",
+                _ => c["text"].as_str().unwrap_or("（文章以外）"),
+            }).collect::<Vec<_>>().join("\n")
         };
         Ok(r["data"].as_array().map(|all| all.iter().map(|w| Waiting {
             id: text(&w["id"]),
@@ -349,10 +375,10 @@ impl Codex {
         }).collect()))
     }
 
-    /// Leaves a text for the app that has the conversation open, like the desktop app with its own
+    /// Leaves a message for the app that has the conversation open, like the desktop app with its own
     /// server. Codex takes it up after the work in progress, or when the conversation is opened.
-    pub fn queue(&mut self, seen: &Seen, text: &str, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
-        sendable(text)?;
+    pub fn queue<'a>(&mut self, seen: &Seen, say: impl Into<Say<'a>>, key: &str, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        let input = say.into().input()?;
         let state = self.at_turn(seen)?;
         if state.state != "closed" {
             return Err(Problem::Refused("この会話は、その機器で開かれました。続きを読んでから送り直してください".to_string()));
@@ -360,7 +386,6 @@ impl Codex {
         if self.waiting(seen.conversation)?.is_none() {
             return Err(closed());
         }
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
         go()?;
         self.once(Method::QueueAdd, json!({"threadId": seen.conversation, "input": input, "clientUserMessageId": format!("{OURS}{key}")}))
     }
@@ -439,7 +464,7 @@ impl Codex {
         if !state.question {
             let open = if state.state == "blocked" { None } else { self.open_question(seen.conversation)? };
             let q = open.filter(|q| q.id == item && q.turn == seen.turn).ok_or_else(over)?;
-            return self.reply(seen, &envelope(&q, answers)?, &Pick { model: "", effort: "" }, key, go);
+            return self.reply(seen, envelope(&q, answers)?.as_str(), &Pick { model: "", effort: "" }, key, go);
         }
         let found = self.asked(seen.conversation);
         let sent = found.and_then(|r| {
@@ -704,7 +729,7 @@ fn on_this_machine(path: &Path) -> bool {
     path.is_absolute()
 }
 
-fn from_base64(s: &str) -> Option<Vec<u8>> {
+pub fn from_base64(s: &str) -> Option<Vec<u8>> {
     let s = s.trim_end_matches('=').as_bytes();
     let mut out = Vec::with_capacity(s.len() / 4 * 3 + 2);
     for four in s.chunks(4) {
@@ -759,6 +784,7 @@ fn conversation(t: &Value, home: &str) -> Conversation {
         question: status["activeFlags"].as_array().is_some_and(|f| f.iter().any(|f| f == "waitingOnUserInput")),
         can_reply: matches!(state, "idle" | "active") && t["canAcceptDirectInput"] != false,
         can_queue: false, // only known after asking
+        takes_images: true,
         url: String::new(),
         model: text(&t["model"]),
         effort: text(&t["reasoningEffort"]),

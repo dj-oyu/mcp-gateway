@@ -318,6 +318,33 @@ fn a_reply_carries_the_text_and_nothing_else() {
 }
 
 #[test]
+fn pictures_go_with_the_words_or_alone() {
+    let images = ["/p/1.jpg".to_string(), "/p/2.jpg".to_string()];
+    let picture = |p: &str| json!({"type": "localImage", "path": p});
+    let words = json!({"type": "text", "text": "見て", "text_elements": []});
+    let none = Pick { model: "", effort: "" };
+    let input = |seen: &Seen| seen.lock().unwrap().last().unwrap()["params"]["input"].clone();
+    for (text, want) in [
+        ("見て", json!([picture("/p/1.jpg"), picture("/p/2.jpg"), words])),
+        (" \n", json!([picture("/p/1.jpg"), picture("/p/2.jpg")])),
+    ] {
+        let say = || super::Say { text, images: &images };
+        let (mut c, seen) = open(json!({"type": "idle"}));
+        assert!(c.reply(&at("t2", false), say(), &none, "K", &|| Ok(())).is_ok());
+        assert_eq!((methods(&seen).last().unwrap().as_str(), input(&seen)), ("turn/start", want.clone()));
+        let (mut c, seen) = open(json!({"type": "active", "activeFlags": []}));
+        assert!(c.reply(&at("t2", true), say(), &none, "K", &|| Ok(())).is_ok());
+        assert_eq!((methods(&seen).last().unwrap().as_str(), input(&seen)), ("turn/steer", want.clone()));
+        let (mut c, seen) = elsewhere(json!({"type": "notLoaded"}), true, true);
+        assert!(c.queue(&at("t2", false), say(), "K", &|| Ok(())).is_ok());
+        assert_eq!((methods(&seen).last().unwrap().as_str(), input(&seen)), ("thread/queue/add", want));
+    }
+    let (mut c, seen) = open(json!({"type": "idle"}));
+    let odd = super::Say { text: "a\u{1b}[201~", images: &images };
+    assert!(c.reply(&at("t2", false), odd, &none, "K", &|| Ok(())).is_err() && !methods(&seen).iter().any(|m| m == "turn/start"));
+}
+
+#[test]
 fn nothing_is_sent_unless_everything_is_as_the_sender_saw_it() {
     let idle = || json!({"type": "idle"});
     let active = || json!({"type": "active", "activeFlags": []});
@@ -613,7 +640,7 @@ fn what_waits_is_shown_and_tells_whether_more_may_wait() {
     let gone = || json!({"type": "notLoaded"});
     let page = |status: Value, known: bool, id: &str| serde_json::to_value(elsewhere(status, known, true).0.history(id, None, None, "/h").unwrap()).unwrap();
     let p = page(gone(), true, "c1");
-    assert_eq!(p["waiting"], json!([{"id": "q1", "text": "次はこれ\n（文章以外）", "web": true}, {"id": "q2", "text": "端末から", "web": false}]));
+    assert_eq!(p["waiting"], json!([{"id": "q1", "text": "次はこれ\n（画像）", "web": true}, {"id": "q2", "text": "端末から", "web": false}]));
     assert_eq!((&p["conversation"]["can_queue"], &p["conversation"]["can_reply"]), (&json!(true), &json!(false)));
     assert!(page(json!({"type": "idle"}), true, "c1")["conversation"]["can_queue"].is_null(), "open here: answered directly");
     assert!(page(gone(), true, "sub")["conversation"]["can_queue"].is_null(), "takes no words of a human");

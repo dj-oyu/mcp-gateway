@@ -37,7 +37,8 @@ type request struct {
 	Model  string `json:"model,omitempty"` // for this message and what follows it, if not as it is
 	Effort string `json:"effort,omitempty"`
 
-	Answers []said `json:"answers,omitempty"`
+	Answers []said   `json:"answers,omitempty"`
+	Images  [][]byte `json:"images,omitempty"` // JPEG
 
 	ctx   context.Context
 	done  chan answer

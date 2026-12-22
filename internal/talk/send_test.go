@@ -1,6 +1,9 @@
 package talk
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -437,5 +440,78 @@ func TestAMessageCanAskForAModel(t *testing.T) {
 	// A message that waits is taken up by the app as it is.
 	if st, _ := w.api("POST", strings.Replace(sendPath, "/send", "/queue", 1), with(2, "a", "", false)); st != 400 {
 		t.Error("queue:", st)
+	}
+}
+
+func TestPicturesReachTheMachineAndAreNotKept(t *testing.T) {
+	w, _, key := sender(t)
+	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, "PICTURE-PICTURE"...)
+	with := func(n int, text string, images ...[]byte) map[string]any {
+		m := message(n, text)
+		m["images"] = images
+		return m
+	}
+	const talk = "/api/nodes/pyramid/codex/c-1/"
+	large := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, maxPicture)...)
+	for name, c := range map[string]struct {
+		op   string
+		body map[string]any
+		want int
+	}{
+		"PNG":         {"send", with(1, "a", jpeg, []byte("\x89PNG\r\n\x1a\n")), 400},
+		"script":      {"send", with(1, "a", []byte("<svg onload=x>")), 400},
+		"empty":       {"send", with(1, "a", []byte{}), 400},
+		"too large":   {"send", with(1, "a", large), 400},
+		"too many":    {"send", with(1, "a", jpeg, jpeg, jpeg, jpeg, jpeg), 413},
+		"with a stop": {"stop", with(1, "", jpeg), 400},
+	} {
+		if st, out := w.api("POST", talk+c.op, c.body); st != c.want {
+			t.Errorf("%s: %d %v", name, st, out)
+		}
+	}
+	w.queued("pyramid", 0)
+
+	for n, op := range []string{"send", "queue"} {
+		sent := w.post(talk+op, with(n+2, "", jpeg, jpeg)) // without words
+		q := <-w.poll(key)
+		got, _ := q.out["images"].([]any)
+		if q.out["op"] != op || len(got) != 2 || text(got[1]) != base64.StdEncoding.EncodeToString(jpeg) {
+			t.Error(op, q.out)
+		}
+		w.answer(key, q.out["id"], submitted)
+		if a := <-sent; a.out["state"] != "submitted" || a.out["images"] != 2.0 || a.out["chars"] != 0.0 {
+			t.Error(op, a)
+		}
+	}
+	// As many and as large as allowed: the machine reads no answer above 4 MiB.
+	most := large[:maxPicture]
+	sent := w.post(talk+"send", with(9, strings.Repeat("<", maxMessage), most, most, most, most))
+	q := <-w.poll(key)
+	if raw, _ := json.Marshal(q.out); len(raw) >= 4<<20 || len(q.out["images"].([]any)) != 4 {
+		t.Error("too large for the machine", len(raw))
+	}
+	w.answer(key, q.out["id"], submitted)
+	<-sent
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(w.s.cfg.DB), "*"))
+	for _, f := range files {
+		if b, _ := os.ReadFile(f); bytes.Contains(b, []byte("PICTURE")) {
+			t.Error("kept in", f)
+		}
+	}
+}
+
+// The database of a version from before the pictures.
+func TestAnOlderDatabaseLearnsToCountPictures(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.s.store.db.Exec(`ALTER TABLE sends DROP COLUMN images`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(w.s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.store.sends(); err != nil {
+		t.Error(err)
 	}
 }
