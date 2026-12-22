@@ -13,6 +13,7 @@ import (
 
 var ntfyTopicRe = regexp.MustCompile(`^[-_A-Za-z0-9]{1,64}$`)
 var internalURLRe = regexp.MustCompile(`^https?://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?$`)
+var talkURLRe = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
 
 type Config struct {
 	PublicAddr         string
@@ -25,6 +26,7 @@ type Config struct {
 	InternalToken      string
 	InternalURL        string // how other machines reach InternalAddr
 	SetupDir           string
+	TalkURL            string // mcp-talk, only used for links
 	ProbeTimeout        time.Duration
 	JobRetention        time.Duration
 	OpenAITunnelID      string
@@ -91,6 +93,10 @@ func LoadFromEnv() (Config, error) {
 	var err error
 	if cfg.InternalURL, err = internalURL(os.Getenv("GW_INTERNAL_URL"), cfg.InternalAddr); err != nil {
 		return Config{}, err
+	}
+	cfg.TalkURL = strings.TrimRight(strings.TrimSpace(os.Getenv("GW_TALK_URL")), "/")
+	if cfg.TalkURL != "" && !talkURLRe.MatchString(cfg.TalkURL) {
+		return Config{}, fmt.Errorf("GW_TALK_URL must look like https://gateway.example.ts.net:8444")
 	}
 	return cfg, nil
 }

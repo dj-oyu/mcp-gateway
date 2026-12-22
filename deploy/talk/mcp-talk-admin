@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs `mcp-talk enroll` or `mcp-talk revoke-all` as the service's own user.
+exec sudo systemd-run --quiet --pipe --wait --collect \
+  -p User=mcp-talk -p Group=mcp-talk -p UMask=0077 \
+  -p EnvironmentFile=/etc/mcp-talk/talk.env -p StateDirectory=mcp-talk -p StateDirectoryMode=0700 \
+  /usr/local/bin/mcp-talk "${@:?usage: mcp-talk-admin enroll | revoke-all}"

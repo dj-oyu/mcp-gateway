@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>あなた待ち</title>
+<title>ベル</title>
 <style nonce="{{.Nonce}}">
   :root { color-scheme: dark; font-size: clamp(16px, 2.2vmin + 6px, 40px); }
   * { box-sizing: border-box; }
@@ -11,6 +11,7 @@
   [hidden] { display: none !important; }
   form { max-width: 22rem; margin: 0 auto; padding: 20vh 1rem 0; display: grid; gap: .8rem; }
   input, button { font: inherit; padding: .6rem; border-radius: .4rem; border: 1px solid #3a4152; background: #181b23; color: inherit; }
+  #code { font-family: Menlo, Consolas, "Cascadia Mono", "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: slashed-zero; }
   input { font-size: 1.6rem; text-align: center; letter-spacing: .1em; text-transform: uppercase; width: 100%; }
   button { background: #1f6feb; border-color: #1f6feb; }
   .problem, #stale { color: #fff; background: #a3282a; padding: .4rem .8rem; border-radius: .4rem; margin: 0; }
@@ -99,7 +100,7 @@
     $('empty').hidden = total > 0;
     $('more').hidden = total <= state.items.length;
     $('more').textContent = 'ほか ' + (total - state.items.length) + ' 件';
-    document.title = (total ? '(' + total + ') ' : '') + 'あなた待ち';
+    document.title = (total ? '(' + total + ') ' : '') + 'ベル';
   }
 
   function poll() {

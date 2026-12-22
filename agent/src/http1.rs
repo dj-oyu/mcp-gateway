@@ -205,13 +205,7 @@ pub fn proxy_http_stream(
 ) -> io::Result<()> {
     let parsed = parse_http_url(base_url)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let addr_str = format!("{}:{}", parsed.host, parsed.port);
-    let addr = addr_str
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address"))?;
-
-    let mut upstream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    let mut upstream = connect(&parsed.host, parsed.port, Duration::from_secs(5))?;
     let _ = upstream.set_write_timeout(Some(Duration::from_secs(10)));
     // Allow long-lived SSE streams without premature read timeouts.
     let _ = upstream.set_read_timeout(None);
@@ -267,18 +261,28 @@ pub fn proxy_http_stream(
     Ok(())
 }
 
+/// Tries every address of the name. "localhost" may be ::1 first, while most servers have 127.0.0.1
+/// only, and Windows takes two seconds to find that out.
+fn connect(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address");
+    let mut addrs: Vec<_> = format!("{host}:{port}").to_socket_addrs()?.collect();
+    if host == "localhost" {
+        addrs.sort_by_key(|a| a.is_ipv6());
+    }
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 pub fn tcp_health_check(raw_url: &str, timeout: Duration) -> bool {
     let Ok(parsed) = parse_http_url(raw_url) else {
         return false;
     };
-    let addr_str = format!("{}:{}", parsed.host, parsed.port);
-    let Ok(mut addrs) = addr_str.to_socket_addrs() else {
-        return false;
-    };
-    let Some(addr) = addrs.next() else {
-        return false;
-    };
-    TcpStream::connect_timeout(&addr, timeout).is_ok()
+    connect(&parsed.host, parsed.port, timeout).is_ok()
 }
 
 pub fn send_http_request(
@@ -290,13 +294,7 @@ pub fn send_http_request(
 ) -> io::Result<HttpResponse> {
     let parsed = parse_http_url(raw_url)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let addr_str = format!("{}:{}", parsed.host, parsed.port);
-    let addr = addr_str
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved address"))?;
-
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+    let mut stream = connect(&parsed.host, parsed.port, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 

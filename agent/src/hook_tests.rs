@@ -69,6 +69,12 @@ fn codex_and_antigravity_events() {
     assert_eq!(codex("UserPromptSubmit", ""), "running c1 agent= wait= |");
     assert_eq!(codex("UserPromptSubmit", "sub"), "-"); // a subagent's prompt is not the human's
     assert_eq!(codex("PermissionRequest", "sub"), "blocked c1 agent=sub wait=shell decide|shell の実行許可を求めています");
+    let tool = |name: &str| brief(ask("codex", json!({"session_id": "c1", "cwd": "/w/x", "hook_event_name": "PreToolUse",
+        "tool_name": name, "tool_input": {"questions": "SECRET"}})));
+    assert_eq!(tool("request_user_input"), "blocked c1 agent= wait=request_user_input decide|質問に答えてください");
+    assert_eq!(tool("request_user_input_async"), "blocked c1 agent= wait=request_user_input_async decide|質問に答えてください");
+    assert_eq!(tool("message_userrequest_user_input_async"), "blocked c1 agent= wait=message_userrequest_user_input_async decide|質問に答えてください");
+    assert_eq!(tool("Bash"), "-");
     assert_eq!(codex("PostToolUse", ""), "running resume c1 agent= wait=shell |");
     assert_eq!(codex("PreModelRequest", ""), "running resume c1 agent= wait=* |");
     assert_eq!(codex("Stop", ""), "done c1 agent= wait= review|応答が終わりました");

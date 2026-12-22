@@ -34,6 +34,7 @@ pub struct Report {
     pub kind: String,   // running | blocked | done | failed | closed
     pub resume: bool,   // running only: a tool went on, as opposed to a new prompt
     pub fallback: bool, // blocked only: ignored if a better report already said so
+    pub lasting: bool,  // blocked only: the work goes on, and only the next prompt ends the wait
     pub needs: String,
     pub text: String,
 }
@@ -65,6 +66,8 @@ struct Rule {
     resume: bool,
     #[serde(default)]
     fallback: bool,
+    #[serde(default)]
+    lasting: bool,
     #[serde(default)]
     wait: String,
     #[serde(default)]
@@ -161,7 +164,7 @@ fn fill(template: &str, input: &Value) -> String {
     out + rest
 }
 
-fn folder_name(path: &str, home: &str) -> String {
+pub fn folder_name(path: &str, home: &str) -> String {
     let trim = |s: &str| s.trim_end_matches(['/', '\\']).to_string();
     let path = trim(path);
     if !path.is_empty() && path.eq_ignore_ascii_case(&trim(home)) {
@@ -197,6 +200,7 @@ pub fn translate(table: &Table, client: &str, input: &Value, home: &str) -> Opti
         kind: rule.kind.clone(),
         resume: rule.resume,
         fallback: rule.fallback,
+        lasting: rule.lasting,
         needs: rule.needs.clone(),
         text: fill(&rule.text, input),
     })

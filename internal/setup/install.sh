@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs mcp-node-agent for the current user and connects the AI apps of this machine to the
-# gateway. No root. Run it again at any time to update or to add an app installed later.
+# gateway. No root, except to install tmux where it is missing. Run it again at any time to update or to add an app installed later.
 #   sh install-mcp-node-agent.sh              install or update
 #   sh install-mcp-node-agent.sh --uninstall  remove everything it made
 set -eu
@@ -9,6 +9,43 @@ CODE='@CODE@'
 NAME='@NAME@'
 
 die() { echo "中止しました: $*" >&2; exit 1; }
+
+# Replies reach apps in a terminal through tmux (docs/spec/07-conversation.md). Everything else works without it.
+ensure_tmux() {
+  if command -v tmux >/dev/null; then return; fi
+  if command -v apt-get >/dev/null; then set -- apt-get install -y tmux
+  elif command -v dnf >/dev/null; then set -- dnf install -y tmux
+  elif command -v pacman >/dev/null; then set -- pacman -S --noconfirm tmux
+  else set --; fi
+  if [ $# -gt 0 ] && command -v sudo >/dev/null; then
+    echo "tmux を入れます（管理者のパスワードを聞かれることがあります）: sudo $*"
+    # Not our stdin, which may be this very script. sudo asks on the terminal.
+    sudo "$@" </dev/null || true
+  fi
+  command -v tmux >/dev/null || echo "注意: tmux がありません。一覧への知らせは届きますが、離れた端末からの返信には tmux が必要です"
+}
+
+# Most systems put ~/.local/bin on the PATH at login, some only if it was there. Elsewhere the shell is told.
+ensure_path() {
+  case ":$PATH:" in *":$HOME/.local/bin:"*) return;; esac
+  for f in .profile .bash_profile .bash_login .bashrc .zshenv .zprofile .zshrc; do
+    if grep -q '\.local/bin' "$HOME/$f" 2>/dev/null; then return; fi
+  done
+  case ${SHELL:-} in
+    */bash) f=.bashrc;;
+    */zsh) f=.zshrc;;
+    */fish) echo "PATH に通すには: fish_add_path ~/.local/bin"; return;;
+    *) f=.profile;;
+  esac
+  printf '\n%s\n' 'export PATH="$HOME/.local/bin:$PATH" # mcp-node-agent' >> "$HOME/$f"
+  echo "mcp-node-agent を PATH に通しました（~/$f）。新しく開いたターミナルから、名前だけで使えます"
+}
+
+forget_path() {
+  for f in .bashrc .zshrc .profile; do
+    if grep -q '# mcp-node-agent$' "$HOME/$f" 2>/dev/null; then sed -i --follow-symlinks '/# mcp-node-agent$/d' "$HOME/$f"; fi
+  done
+}
 
 main() {
   bin=$HOME/.local/bin/mcp-node-agent
@@ -24,6 +61,7 @@ main() {
     if [ -x "$bin" ]; then "$bin" hooks remove; fi
     systemctl --user disable --now mcp-node-agent 2>/dev/null || true
     rm -f "$bin" "$bin.prev" "$unit" "$env" "$HOME/.mcp-node-agent/hook.json"
+    forget_path
     systemctl --user daemon-reload 2>/dev/null || true
     echo "取り除きました。"
     return
@@ -105,7 +143,9 @@ EOF
     printf '{"session_id":"setup-check","cwd":"/setup-check","hook_event_name":"%s"}' $e | "$bin" hook --client claude-code --verbose 2>&1
   done | grep -q 'closed -> 202' || die "受け口が応答しません: journalctl --user -u mcp-node-agent"
   echo
-  echo "終わりました。この機器は「$(sed -n 's/^NODE_NAME=//p' "$env")」として、Web UI の「あなた待ち」に出ます。"
+  ensure_path
+  ensure_tmux
+  echo "終わりました。この機器は「$(sed -n 's/^NODE_NAME=//p' "$env")」として、Web UI の「ベル」に出ます。"
 }
 
 main "$@"

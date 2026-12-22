@@ -1,0 +1,37 @@
+[Unit]
+Description=mcp-talk (conversations of AI apps, Tailnet only)
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+# The Tailscale address may appear late after a boot.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Not the user of mcp-gateway: a break-in there must not reach the keys of this one.
+User=mcp-talk
+Group=mcp-talk
+EnvironmentFile=/etc/mcp-talk/talk.env
+ExecStart=/usr/local/bin/mcp-talk
+Restart=always
+RestartSec=3
+StateDirectory=mcp-talk
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

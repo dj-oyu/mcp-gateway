@@ -1,10 +1,19 @@
 mod agent;
+mod antigravity;
 mod apps;
 mod attention;
+mod claude;
+mod codex;
 mod config;
 mod hook;
 mod http1;
+mod images;
+mod merged;
 mod stdio;
+mod rollout;
+mod talk;
+mod talk_link;
+mod ws;
 
 use crate::agent::NodeAgent;
 use crate::config::AgentConfig;
@@ -16,11 +25,21 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "version") {
+        println!("{}", talk_link::BUILD);
+        return;
+    }
     if args.first().is_some_and(|a| a == "hook") {
         hook::run(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "hooks") {
         std::process::exit(apps::run(&args[1..]));
+    }
+    if args.first().is_some_and(|a| a == "antigravity") {
+        std::process::exit(antigravity::run(&args[1..]));
+    }
+    if args.first().is_some_and(|a| a == "talk") {
+        std::process::exit(talk::run(&args[1..]));
     }
 
     let cfg = match AgentConfig::from_env() {
@@ -56,6 +75,8 @@ fn main() {
     if let Some(hook) = cfg.hook.clone() {
         attention::start(hook, &cfg.gateway_url, &cfg.internal_token);
     }
+
+    talk_link::start();
 
     let listener = match TcpListener::bind(&listen_addr) {
         Ok(l) => l,

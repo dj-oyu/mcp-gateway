@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -163,6 +164,7 @@ type openView struct {
 	store.AttentionItem
 	Waiting string
 	Problem string // why the phone did not ring
+	Talk    string // where the conversation can be read
 }
 
 type detailView struct {
@@ -171,6 +173,17 @@ type detailView struct {
 	Resolution string
 	Warnings   []attention.Warning
 	Deliveries []store.AttentionDelivery
+	Talk       string
+}
+
+// Sources whose conversation mcp-talk can show: <node>/<client>/<session>.
+var talkSourceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}/codex/[A-Za-z0-9-]{1,64}$`)
+
+func (s *Server) talkLink(source string) string {
+	if s.talkURL == "" || !talkSourceRe.MatchString(source) {
+		return ""
+	}
+	return s.talkURL + "/c/" + source
 }
 
 type attentionView struct {
@@ -196,7 +209,7 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request, sess st
 			uiError(w, err)
 			return
 		}
-		o := openView{AttentionItem: it, Waiting: duration(now.Sub(it.WaitingSince))}
+		o := openView{AttentionItem: it, Waiting: duration(now.Sub(it.WaitingSince)), Talk: s.talkLink(it.Event.SourceID)}
 		for _, d := range deliveries {
 			if d.State == "sent" {
 				o.Problem = ""
@@ -235,7 +248,7 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request, sess st
 	}
 	v.Timeline = buildTimeline(sources, marks, now, hours, s.attentionStale)
 
-	title := "あなた待ち"
+	title := "ベル"
 	if len(items) > 0 {
 		title = fmt.Sprintf("(%d) %s", len(items), title)
 	}
@@ -243,7 +256,7 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request, sess st
 }
 
 func (s *Server) detail(r *http.Request, ev store.AttentionEvent, it *store.AttentionItem) (*detailView, error) {
-	d := &detailView{Event: ev, Item: it}
+	d := &detailView{Event: ev, Item: it, Talk: s.talkLink(ev.SourceID)}
 	if err := json.Unmarshal([]byte(ev.WarningsJSON), &d.Warnings); err != nil {
 		return nil, fmt.Errorf("stored warnings: %w", err)
 	}

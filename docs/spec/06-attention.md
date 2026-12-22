@@ -1,6 +1,6 @@
 # Go MCP Gateway 詳細仕様書 — 06. 人間待ちの集約と通知 (Attention)
 
-状態: **実装中**（A8 まで配備済み。許可画面の実物での確認が残る。進み具合は §10.2）
+状態: **実装中**（A8 まで配備済み。進み具合は §10.2）
 対応 Quint 仕様: [`spec/quint/attention.qnt`](../../spec/quint/attention.qnt)
 
 ## 1. 目的
@@ -17,7 +17,7 @@
 1. **集める**: 各アプリ・エージェント・機器の状態を共通形式で受け取る。
 2. **覚える**: 何が未解決かの **唯一の正** となる。
 3. **選ぶ**: どの画面に、どの強さで出すかを決める。
-4. **返す**: 解決を全画面へ同時に反映する。回答を元の相手へ届けるのは将来段階（§11）。
+4. **返す**: 解決を全画面へ同時に反映する。回答を元の相手へ届けるのは [07](./07-conversation.md)。
 
 ### 1.2 やらないこと
 
@@ -225,13 +225,14 @@ Claude Code・Codex・Antigravity のフックは、いずれもコマンドを�
 | 共通形式 | Claude Code | Codex | Antigravity |
 | :--- | :--- | :--- | :--- |
 | `running` | `UserPromptSubmit` | 同左 | `PreInvocation` |
-| `blocked` | `PermissionRequest`、`Notification`（`permission_prompt`、`elicitation_*`） | `PermissionRequest` | 対応するイベントが文書にない |
+| `blocked` | `PermissionRequest`、`Notification`（`permission_prompt`、`elicitation_*`） | `PermissionRequest`、`PreToolUse`（選択式の質問 `request_user_input` と `request_user_input_async` だけ） | 対応するイベントが文書にない |
 | 待ちの終わり → `running` | `PostToolUse`、`PostToolUseFailure`、`PostToolBatch`、`SubagentStop` | `PostToolUse`、`PreModelRequest`、`SubagentStop` | — |
 | `done` | `Stop` | `Stop` | `Stop` |
 | `failed` | `StopFailure` | 対応するイベントが文書にない | `Stop`（`error` あり） |
 | `closed` | `Interrupt`、`SessionEnd` | 同左 | — |
 
 - Claude Code の `Notification` は約 6 秒遅れ、設定で無効にもできる。このため `PermissionRequest` を主とし、`Notification` は **取りこぼしたときだけ** 使う。
+- Codex には質問のためのイベントがなく、質問の前に動くのは `PreToolUse` だけである。ほかのツールでは起動しないよう `matcher` で絞る。質問の文は送らない。
 - 中断（`Interrupt`）は人間が自分で止めたものなので、待ちを開かない。
 
 **対応表**: JSON とし、既定値（`agent/clients/*.json`）をバイナリに埋め込む。`NODE_CLIENTS_DIR` に同名のファイルを置けば丸ごと置き換わり、新しい名前なら別のアプリを足せる。アプリ側の仕様変更に gateway の更新は要らない。壊れたファイルは無視して既定値を使い、起動時にログへ出す。
@@ -254,6 +255,7 @@ Claude Code・Codex・Antigravity のフックは、いずれもコマンドを�
 
 - 待ちは、許可を求めた **エージェント（本体かサブエージェントか）とツール** の組で覚える。同じ組の完了だけが待ちを終わらせる。並行する別のツールの完了で、見るべき待ちを消さないためである。
 - 拒否するとツールの結果は届かない。次の段階に進んだ知らせ（`PostToolBatch`、`PreModelRequest`）で、そのエージェントの待ちをすべて終える。
+- 作業を止めない質問（Codex の `request_user_input_async`）の待ちは、ツールの完了や作業の終わりでは閉じず、次の指示か答えで閉じる。質問が残ったまま作業が終わったら、「応答が終わりました。質問に答えてください」ともう一度だけ知らせる。対応表では `lasting` と書く。
 - サブエージェントが待っている間は、本体への入力や本体の終了では待ちを閉じない。
 - 終わった後に遅れて届いたサブエージェントやツールの知らせでは、`running` に戻さない。
 - 作業が続く間は、30 分に 1 回だけ `info` を送り、「不明」と表示されるのを防ぐ。
@@ -285,7 +287,7 @@ Web UI（ログイン）→ 1 回限りのコード入りのスクリプト → 
 
 - **ダウンロードした物に `GW_INTERNAL_TOKEN` を入れない。** 長く使える秘密がダウンロードフォルダや端末の履歴に残るのを防ぐ。代わりに 130 ビットの導入コードを入れる。コードは 30 分・1 回限りで、gateway は SHA-256 を RAM にだけ持つ（最大 20 個、再起動で消える）。
 - コードとトークンの交換 `POST /setup/redeem` と、本体の配布 `GET /setup/files/{name}` は Internal Listener だけに置く。公開側からは交換できない。スクリプトと本体は秘密を含まないため、Tailnet 内では認証なしで配る。配るのは固定の 4 ファイルだけである。
-- 導入に管理者権限を使わない。AI アプリだけの機器では、`:9800` もループバックで待ち受け、外へポートを開けない。
+- 導入に管理者権限を使わない。例外は Linux に tmux がない場合で、入れるときだけ `sudo` を使い、失敗しても続ける（tmux は [07](./07-conversation.md) の返信に使う）。AI アプリだけの機器では、`:9800` もループバックで待ち受け、外へポートを開けない。
 - 別の方法で入った node agent を見つけたら、何も変えずに止まる。
 - 既存の設定ファイルがあればコードは要らない。同じスクリプトが、更新と、後から入れたアプリの登録を兼ねる。
 - アプリの設定は `mcp-node-agent hooks install|remove` が書き換える。自分の項目だけを差し替え、他の項目は並び順も変えない。JSON として読めないファイルは変更しない。
@@ -359,7 +361,7 @@ ntfy.sh への送信は、ntfy.sh 側の上限（§7.2）より低く抑える�
 
 | 画面 | 内容 |
 | :--- | :--- |
-| `/ui/attention` | あなた待ちの一覧と工程表。`?item=<id>` で 1 件の詳細を上に出す（ntfy の通知のリンク先）。`?hours=6\|24\|168` で工程表の期間を選ぶ |
+| `/ui/attention` | 画面の名前は「ベル」。あなた待ちの一覧と工程表。`?item=<id>` で 1 件の詳細を上に出す（ntfy の通知のリンク先）。`?hours=6\|24\|168` で工程表の期間を選ぶ |
 | `/ui/attention/history` | 出来事を新しい順に 50 件ずつ。詳細は `/ui/attention/event` |
 | `/ui/attention/devices` | 機器トークンと表示トークンの発行と失効 |
 | `/ui/attention/setup` | PC・ボードへの導入（§5.5） |
@@ -528,6 +530,7 @@ CREATE UNIQUE INDEX att_tokens_active_name ON att_tokens(kind, name) WHERE revok
 | `GW_ATTENTION_RETENTION_DAYS` | `90` | 履歴の保持日数 |
 | `GW_INTERNAL_URL` | `GW_INTERNAL_ADDR` から | ほかの機器から見た Internal Listener の URL。`GW_INTERNAL_ADDR` が全アドレスかループバックのときだけ必要 |
 | `GW_SETUP_DIR` | `/usr/local/share/mcp-gateway/setup` | 導入画面が配るファイルの置き場所 |
+| `GW_TALK_URL` | なし | `mcp-talk` の URL。設定すると「Muxerdeck で会話を開く」が出る（[07](./07-conversation.md) §7） |
 | `NODE_NAME` | 空 | node agent のノード名。空ならフックの受け口を開かない |
 | `NODE_HOOK_ADDR` | `127.0.0.1:9801` | フック用リスナー。ループバック以外は起動エラー |
 | `NODE_CLIENTS_DIR` | 空 | フック対応表の上書き |
@@ -566,7 +569,7 @@ CREATE UNIQUE INDEX att_tokens_active_name ON att_tokens(kind, name) WHERE revok
 | **A5**（完了） | `internal/webui` | 一覧、工程表、履歴、解決、トークン管理。HTML エスケープと CSRF |
 | **A6**（完了） | `internal/attention` | `/display` の接続コード、返却項目の制限、`ETag`、表示トークンの管理 |
 | **A7**（完了） | `agent/` | `hook` サブコマンド、ループバック受け口、対応表、再送。フックがアプリを妨げないこと |
-| **A8** | `deploy/` と実機 | 設定例、フック設定手順、Claude Code と Codex での通し確認。Linux の systemd ユニットは `ProtectHome=read-only` のため、`~/.mcp-node-agent` への書き込みを許可する。2026-12-20 に rdk-x5（gateway）、Windows 機、ai-pyramid へ配備し、Claude Code（端末版・デスクトップ版）、Codex CLI（0.168 / 0.179）、Antigravity CLI の実行・終了、スマホへの通知を実物で確認した。`internal/setup` と `hooks install`（§5.5）は、WSL と Windows で導入・再実行・取り外しを確認した。残り: 許可画面の実物での確認 |
+| **A8** | `deploy/` と実機 | 設定例、フック設定手順、Claude Code と Codex での通し確認。Linux の systemd ユニットは `ProtectHome=read-only` のため、`~/.mcp-node-agent` への書き込みを許可する。2026-12-20 に rdk-x5（gateway）、Windows 機、ai-pyramid へ配備し、Claude Code（端末版・デスクトップ版）、Codex CLI（0.168 / 0.179）、Antigravity CLI の実行・終了、スマホへの通知を実物で確認した。`internal/setup` と `hooks install`（§5.5）は、WSL と Windows で導入・再実行・取り外しを確認した。Codex では、実物の許可の要求が「確認待ち」になり、答えると消えることも確認した。残り: Claude Code と Antigravity の許可画面 |
 
 A1〜A3 で「機器から送るとスマホが鳴り、解決すると消える」までが、A4 でエージェントからの送信と一覧の読み取りが動く。
 
@@ -577,7 +580,7 @@ A1〜A3 で「機器から送るとスマホが鳴り、解決すると消える
 | 項目 | 方針 |
 | :--- | :--- |
 | 3D プリンター | node agent が状態を読み、共通形式で送る。機種が決まってから設計する |
-| Web UI からの返信 | `reply_to` で出来事を指す。相手へは node agent が公式 CLI（`codex queue` など）を **設定済みのコマンドだけ** で起動して渡す。シェルを介さず、任意コマンドは受け付けない |
+| Web UI からの返信 | 公開側の Web UI には作らず、Tailnet だけの別プロセスで扱う（[07](./07-conversation.md)） |
 | Muse | [Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) の `send-user-msg` と独自コマンドで双方向につなぐ。`system.run` が付くため、gateway の秘密情報を読めない専用ユーザーで動かす |
 | PC での通知 | 在席の検知、該当ウィンドウの前面表示 |
 | ESP-NOW・BLE | USB 接続の親機と node agent を出入口にする。機器は種類・番号・連番だけを送り、残りを node agent が補う |

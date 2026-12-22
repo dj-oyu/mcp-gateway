@@ -23,6 +23,24 @@ $Runner = Join-Path $Dir 'Run-NodeAgentService.ps1'
 $EnvFile = Join-Path $Dir 'node-agent.env'
 $Door = Join-Path $Base 'hook.json'
 
+# Adds a folder to the PATH of this user, or removes it. True if that changed anything. The rest of
+# the value stays as it is: [Environment]::SetEnvironmentVariable would expand its %...% parts.
+function Set-UserPath([string]$Folder, [switch]$Remove, [string]$Key = 'Environment') {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Key, $true)
+    try {
+        $raw = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $others = @($raw -split ';' | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ne $Folder.TrimEnd('\') })
+        $has = $others.Count -lt @($raw -split ';').Count
+        if ($has -ne [bool]$Remove) { return $false }
+        $new = if ($Remove) { $others -join ';' } elseif ($raw) { $raw.TrimEnd(';') + ';' + $Folder } else { $Folder }
+        $kind = if ($k.GetValueNames() -contains 'Path') { $k.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+        $k.SetValue('Path', $new, $kind)
+    } finally { $k.Close() }
+    # Setting any variable tells Explorer to read them again, so that new terminals see the change.
+    [Environment]::SetEnvironmentVariable('MCP_NODE_AGENT_UNUSED', $null, 'User')
+    return $true
+}
+
 function Stop-Agent {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     # Only what runs from this folder: the runner first, so that it does not start the agent again.
@@ -121,8 +139,12 @@ function Install-Agent {
     $ErrorActionPreference = 'Stop'
     if ($last -notmatch 'closed -> 202') { throw "受け口が応答しません: $last" }
     $shown = ((Get-Content -LiteralPath $EnvFile) -match '^NODE_NAME=') -replace '^NODE_NAME=', ''
+    if (Set-UserPath $Dir) {
+        $env:Path = "$env:Path;$Dir"
+        Write-Host 'mcp-node-agent を PATH に足しました。新しく開いたターミナルから、名前だけで使えます。'
+    }
     Write-Host ''
-    Write-Host "終わりました。この PC は「$shown」として、Web UI の「あなた待ち」に出ます。" -ForegroundColor Green
+    Write-Host "終わりました。この PC は「$shown」として、Web UI の「ベル」に出ます。" -ForegroundColor Green
 }
 
 function Uninstall-Agent {
@@ -132,6 +154,7 @@ function Uninstall-Agent {
     Stop-Agent
     if ($task -and "$($task.Actions[0].Arguments)".Contains($Runner)) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
     Remove-Item -LiteralPath $Door -Force -ErrorAction SilentlyContinue
+    [void](Set-UserPath $Dir -Remove)
     for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $Dir); $i++) {
         try { Remove-Item -LiteralPath $Dir -Recurse -Force } catch { Start-Sleep -Milliseconds 500 }
     }

@@ -9,7 +9,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -63,6 +63,7 @@ struct Wait {
     tool: String,
     needs: String,
     text: String,
+    lasting: bool,
 }
 
 #[derive(Default)]
@@ -128,21 +129,27 @@ impl Session {
                 if self.waits.len() == MAX_WAITS {
                     self.waits.remove(0);
                 }
-                self.waits.push(Wait { agent: r.agent.clone(), tool: r.wait.clone(), needs: r.needs.clone(), text: r.text.clone() });
+                self.waits.push(Wait { agent: r.agent.clone(), tool: r.wait.clone(), needs: r.needs.clone(), text: r.text.clone(), lasting: r.lasting });
                 if waiting {
                     return None; // the human sees this session already
                 }
             }
-            "running" if r.resume && r.wait == "*" => self.waits.retain(|w| w.agent != r.agent),
+            "running" if r.resume && r.wait == "*" => self.waits.retain(|w| w.lasting || w.agent != r.agent),
             "running" if r.resume => {
                 // Only the tool that asked proves that it was answered; others run in parallel.
-                let same = |w: &Wait| w.agent == r.agent && (w.tool == r.wait || w.tool.is_empty());
+                let same = |w: &Wait| !w.lasting && w.agent == r.agent && (w.tool == r.wait || w.tool.is_empty());
                 if let Some(i) = self.waits.iter().position(same) {
                     self.waits.remove(i);
                 }
             }
             // A subagent may still wait while the main thread is prompted or finishes.
-            "running" | "done" => self.waits.retain(|w| !w.agent.is_empty()),
+            "done" => {
+                self.waits.retain(|w| w.lasting || !w.agent.is_empty());
+                for w in self.waits.iter_mut().filter(|w| w.lasting && main) {
+                    w.text = format!("{}。{}", r.text, w.text.rsplit('。').next().unwrap_or_default()); // news, once
+                }
+            }
+            "running" => self.waits.retain(|w| !w.agent.is_empty()),
             _ => self.waits.clear(),
         }
 
@@ -220,14 +227,14 @@ impl Outbox {
 
 /// The standard library has no random API. SipHash with a key from the operating system's
 /// generator is unpredictable to anyone who does not know the key.
-fn random_hex(bytes: usize) -> String {
+pub fn random_hex(bytes: usize) -> String {
     let key = RandomState::new();
     let mut out: String = (0..bytes.div_ceil(8)).map(|i| format!("{:016x}", key.hash_one(i))).collect();
     out.truncate(bytes * 2);
     out
 }
 
-fn same_secret(a: &str, b: &str) -> bool {
+pub fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
@@ -326,8 +333,28 @@ impl HookService {
     }
 }
 
-/// Lets hooks find the port and the token. Replaced at every start.
-fn write_door(file: &Path, door: &Door) -> std::io::Result<()> {
+static SERVICE: OnceLock<Arc<HookService>> = OnceLock::new();
+
+/// Puts a notice about a conversation on the human's list. Without hooks there is no list.
+pub fn tell(session: &str, label: &str, text: &str) {
+    if let Some(s) = SERVICE.get() {
+        s.outbox.push(notice(&s.node, session, label, text));
+    }
+}
+
+fn notice(node: &str, session: &str, label: &str, text: &str) -> Pending {
+    let id = random_hex(16);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let body = json!({
+        "id": id,
+        "source": {"node": node, "client": "talk", "session": session, "label": label},
+        "kind": "done", "needs": "info", "text": text, "occurred_at": now,
+    });
+    Pending { id, source: format!("talk/{session}"), kind: "done".to_string(), body: body.to_string().into_bytes() }
+}
+
+/// Replaces a file that only this user may read.
+pub fn write_private(file: &Path, body: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -338,7 +365,7 @@ fn write_door(file: &Path, door: &Door) -> std::io::Result<()> {
     // On Windows the profile folder is already closed to other users.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&tmp)?.write_all(&serde_json::to_vec(door)?)?;
+    options.open(&tmp)?.write_all(body)?;
     std::fs::rename(&tmp, file)
 }
 
@@ -353,6 +380,7 @@ pub fn start(cfg: HookConfig, gateway_url: &str, internal_token: &str) {
     let token = random_hex(32);
     let service = HookService::new(&cfg.node, gateway_url, internal_token, token.clone());
     let sender = Arc::clone(&service);
+    let _ = SERVICE.set(Arc::clone(&service));
     thread::spawn(move || sender.deliver(Duration::from_secs(2)));
     thread::spawn(move || {
         let mut complained = false;
@@ -370,7 +398,8 @@ pub fn start(cfg: HookConfig, gateway_url: &str, internal_token: &str) {
         // Written after the port is ours, so that it never points at someone else.
         let addr = listener.local_addr().unwrap_or(cfg.addr).to_string();
         let door = Door { addr: addr.clone(), token, clients_dir: cfg.clients_dir.clone() };
-        if let Err(e) = write_door(&cfg.file, &door) {
+        // Lets hooks find the port and the token. Replaced at every start.
+        if let Err(e) = serde_json::to_vec(&door).map_err(Into::into).and_then(|b| write_private(&cfg.file, &b)) {
             eprintln!("mcp-node-agent: hooks are off, cannot write {}: {e}", cfg.file.display());
             return;
         }

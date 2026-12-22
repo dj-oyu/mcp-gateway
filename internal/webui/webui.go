@@ -41,6 +41,7 @@ type Config struct {
 	Attention        *attention.Service // nil leaves the attention screens out
 	AttentionStale   time.Duration      // silence after which a running source is "unknown"
 	PhoneEnabled     bool               // ntfy delivery is configured
+	TalkURL          string             // mcp-talk; empty hides the links
 	Clock            func() time.Time
 }
 
@@ -59,6 +60,7 @@ type Server struct {
 	setup            *setup.Service
 	attentionStale   time.Duration
 	phoneOn          bool
+	talkURL          string
 }
 
 func NewServer(cfg Config) *Server {
@@ -82,6 +84,7 @@ func NewServer(cfg Config) *Server {
 		setup:            cfg.Setup,
 		attentionStale:   cfg.AttentionStale,
 		phoneOn:          cfg.PhoneEnabled,
+		talkURL:          cfg.TalkURL,
 	}
 }
 
@@ -412,7 +415,7 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
 <body>
 <header>
   <h1>MCP Gateway Console</h1>
-  {{if .Attention}}<a class="btn" href="/ui/attention">あなた待ち</a>{{end}}
+  {{if .Attention}}<a class="btn" href="/ui/attention">ベル</a>{{end}}
   <form method="post" action="/ui/logout">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <button class="btn" type="submit">Sign out</button>
