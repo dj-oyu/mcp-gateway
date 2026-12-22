@@ -2,7 +2,7 @@
 //! pasted into its input and sent with a key that means nothing where a permission is asked.
 //! Enter is never pressed: it would grant one that appears at that moment.
 
-use crate::codex::sendable;
+use crate::codex::{plain, sendable};
 use crate::talk::{Problem, Sent};
 use serde_json::Value;
 use std::io::Write;
@@ -16,7 +16,7 @@ const SEND: [&str; 2] = ["C-x", "C-s"];
 const SINCE: [u32; 3] = [2, 1, 275];
 const STEP: Duration = Duration::from_millis(50);
 const SHOWN: Duration = Duration::from_secs(3);
-const TAKEN: Duration = Duration::from_secs(5);
+const TAKEN: Duration = Duration::from_secs(8);
 
 /// The screen of one program.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +75,35 @@ pub fn keys_are_known(bindings: &Path) -> bool {
 fn is_command(text: &str) -> bool {
     let t = text.trim();
     t.starts_with(['/', '!']) || ["exit", "quit", ":q", ":q!", ":wq", ":wq!"].iter().any(|w| t.eq_ignore_ascii_case(w))
+}
+
+/// What can be asked of Claude Code itself.
+#[derive(Debug, PartialEq)]
+pub enum Order<'a> {
+    /// Another, empty conversation takes the place of this one.
+    Clear,
+    /// The one with this ID does.
+    Resume(&'a str),
+    Quit,
+    /// The conversation goes on.
+    Other,
+}
+
+/// Only commands that end by themselves: many others open a menu, which nobody could close from
+/// elsewhere. Names of one's own, such as skills, cannot be told from those.
+pub fn command(text: &str) -> Option<Order<'_>> {
+    let text = text.trim();
+    if text.contains('\n') {
+        return None;
+    }
+    let (name, about) = text.split_once(char::is_whitespace).map_or((text, ""), |(n, a)| (n, a.trim()));
+    match (name, about.is_empty()) {
+        ("/clear" | "/new", true) => Some(Order::Clear),
+        ("/quit" | "/exit", true) => Some(Order::Quit),
+        ("/resume", false) if plain(about).is_ok() => Some(Order::Resume(about)),
+        ("/compact", _) | ("/rename", false) | ("/plan" | "/init", true) => Some(Order::Other),
+        _ => None,
+    }
 }
 
 pub trait Tmux {
@@ -147,13 +176,20 @@ fn shows(input: &str, text: &str) -> bool {
     !input.is_empty() && letters(input) == letters(text)
 }
 
+/// A command must be there to the letter.
+fn is_exactly(input: &str, text: &str) -> bool {
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    bare(input) == bare(text)
+}
+
 /// Sends one message, at most once. `rests` tells whether the conversation still is at rest in this
-/// pane, and `grown` whether its record went on.
-pub fn say(pane: &Pane, tmux: &dyn Tmux, text: &str, rests: &dyn Fn() -> bool, grown: &dyn Fn() -> bool, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+/// pane, and `taken` whether it arrived: the record went on, or a command did what it does.
+pub fn say(pane: &Pane, tmux: &dyn Tmux, text: &str, rests: &dyn Fn() -> bool, taken: &dyn Fn() -> bool, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
     sendable(text)?;
     let text = text.trim();
-    if is_command(text) {
-        return Err(refused("「/」や「!」で始まる文章と exit などは、Claude Code が命令として実行するため送れません。前に言葉を足すか、その機器で入力してください"));
+    let order = command(text).is_some();
+    if is_command(text) && !order {
+        return Err(refused("この命令は、ここからは送れません。使えるのは /clear、/compact、/resume 会話の ID、/rename 名前、/plan、/init、/quit です。文章なら、「/」や「!」の前に言葉を足してください"));
     }
     let look = || -> Result<Option<String>, Problem> {
         let seen = tmux.call(&["display-message", "-p", "-t", &pane.id, "#{pane_tty} #{pane_in_mode} #{cursor_y}", ";", "capture-pane", "-p", "-e", "-t", &pane.id], "")
@@ -185,17 +221,17 @@ pub fn say(pane: &Pane, tmux: &dyn Tmux, text: &str, rests: &dyn Fn() -> bool, g
     let left = || refused("文章が入力欄に正しく入ったことを確かめられず、送りませんでした。入力欄に残っているかもしれません。その機器の画面で確かめてください");
     let name = "mcp-node-agent";
     tmux.call(&["load-buffer", "-b", name, "-", ";", "paste-buffer", "-p", "-r", "-d", "-b", name, "-t", &pane.id], text).map_err(|_| left())?;
-    let there = || Ok(look()?.is_some_and(|t| shows(&t, text)));
+    let there = || Ok(look()?.is_some_and(|t| if order { is_exactly(&t, text) } else { shows(&t, text) }));
     if !wait(SHOWN, &there).map_err(|_| left())? || !rests() {
         return Err(left());
     }
-    let unknown = || Sent { outcome: "unknown", why: "送信のキーは押しましたが、会話が始まったことを確かめられません。その機器の画面で確かめてください".to_string() };
+    let unknown = || Sent::unknown("送信のキーは押しましたが、会話が始まったことを確かめられません。その機器の画面で確かめてください".to_string());
     // From here on nothing says that it was not sent.
     if tmux.call(&["send-keys", "-t", &pane.id, SEND[0], SEND[1]], "").is_err() {
         return Ok(unknown());
     }
-    let taken = wait(TAKEN, &|| Ok(grown() && !there().unwrap_or(false))).unwrap_or(false);
-    Ok(if taken { Sent { outcome: "submitted", why: String::new() } } else { unknown() })
+    let taken = wait(TAKEN, &|| Ok(taken() && !there().unwrap_or(false))).unwrap_or(false);
+    Ok(if taken { Sent::done() } else { unknown() })
 }
 
 #[cfg(test)]

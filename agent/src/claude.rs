@@ -8,7 +8,7 @@ use crate::codex::{Seen, plain};
 use crate::hook::home_dir;
 use crate::merged::Work;
 use crate::talk::{Conversation, Entry, Page, Pick, Problem, Sent, shorten};
-use crate::terminal;
+use crate::terminal::{self, Order};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
@@ -175,6 +175,22 @@ impl Claude {
 }
 
 impl Claude {
+    /// The first line comes a moment after the conversation, which cannot be answered before.
+    fn begun(&self, id: &str) -> bool {
+        let record = self.records().ok().and_then(|all| all.into_iter().find(|r| r.id == id));
+        record.and_then(|r| std::fs::read(r.path).ok()).is_some_and(|raw| !entries(&raw, 0, true).is_empty())
+    }
+
+    /// Claude Code looks for it among those of the same folder.
+    fn resumable(&self, from: &str, id: &str) -> Result<(), Problem> {
+        let records = self.records()?;
+        let folder = |id: &str| records.iter().find(|r| r.id == id).and_then(|r| r.path.parent());
+        if folder(id).is_none() || folder(id) != folder(from) || open_sessions(&self.dir).contains_key(id) {
+            return Err(Problem::Refused("同じフォルダの、閉じている会話だけを再開できます".to_string()));
+        }
+        Ok(())
+    }
+
     /// Writes into the input of the program that has the conversation open in tmux.
     pub fn reply(&mut self, seen: &Seen, text: &str, pick: &Pick, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
         let refused = |why: &str| Problem::Refused(why.to_string());
@@ -195,11 +211,31 @@ impl Claude {
         if !terminal::keys_are_known(&self.dir.join("keybindings.json")) {
             return Err(refused("その機器の Claude Code でキーの割り当てが変えられているため、安全に送れません"));
         }
+        let order = terminal::command(text);
+        if let Some(Order::Resume(id)) = order {
+            self.resumable(seen.conversation, id)?;
+        }
         let now = || open_sessions(&self.dir).remove(seen.conversation).filter(|s| s["status"] == "idle").and_then(|s| terminal::pane(&s, Path::new(PROC)));
         let pane = now().ok_or_else(|| refused("tmux の中で開かれている Claude Code が見つかりません"))?;
-        let path = self.records()?.into_iter().find(|r| r.id == seen.conversation).map(|r| (r.path, r.size)).ok_or_else(|| refused("この会話はありません"))?;
-        let grown = || std::fs::metadata(&path.0).is_ok_and(|m| m.len() > path.1);
-        terminal::say(&pane, &pane, text, &|| now().as_ref() == Some(&pane), &grown, go)
+        let records = self.records()?;
+        let record = records.iter().find(|r| r.id == seen.conversation).ok_or_else(|| refused("この会話はありません"))?;
+        // What the same program has open now.
+        let program = |s: &Value| (s["pid"].clone(), s["procStart"].clone());
+        let own = open_sessions(&self.dir).get(seen.conversation).map(program).ok_or_else(|| refused("その機器で開かれていない会話です"))?;
+        let opened = || open_sessions(&self.dir).into_iter().find(|(_, s)| program(s) == own);
+        let taken = || match order {
+            Some(Order::Clear) => opened().is_some_and(|(id, _)| id != seen.conversation && self.begun(&id)),
+            Some(Order::Resume(id)) => opened().is_some_and(|(now, _)| now == id),
+            Some(Order::Quit) => !Path::new(PROC).join(own.0.to_string()).exists(),
+            // Some work for a minute before the record says anything.
+            Some(Order::Other) if opened().is_some_and(|(_, s)| s["status"] == "busy") => true,
+            Some(Order::Other) | None => std::fs::metadata(&record.path).is_ok_and(|m| m.len() > record.size),
+        };
+        let mut sent = terminal::say(&pane, &pane, text, &|| now().as_ref() == Some(&pane), &taken, go)?;
+        if sent.outcome == "submitted" && matches!(order, Some(Order::Clear | Order::Resume(_))) {
+            sent.next = opened().map(|(id, _)| id).unwrap_or_default();
+        }
+        Ok(sent)
     }
 }
 

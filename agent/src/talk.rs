@@ -160,6 +160,18 @@ pub struct Sent {
     /// "submitted" | "unknown"
     pub outcome: &'static str,
     pub why: String,
+    /// The conversation that is open in its place now.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub next: String,
+}
+
+impl Sent {
+    pub fn done() -> Sent {
+        Sent { outcome: "submitted", why: String::new(), next: String::new() }
+    }
+    pub fn unknown(why: String) -> Sent {
+        Sent { outcome: "unknown", why, next: String::new() }
+    }
 }
 
 /// How far the app goes by itself. Decided at the terminal, and only shown elsewhere.

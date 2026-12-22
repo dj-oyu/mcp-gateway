@@ -121,6 +121,25 @@ func TestReplyReachesItsConversationOnce(t *testing.T) {
 	}
 }
 
+func TestTheConversationThatTookThePlaceIsNamed(t *testing.T) {
+	w, _, key := sender(t)
+	for n, c := range []struct{ next, want any }{{"0199-new", "0199-new"}, {"../../settings", nil}, {nil, nil}} {
+		sent := w.post(sendPath, message(n+1, "/clear"))
+		q := <-w.poll(key)
+		ok := map[string]any{"outcome": "submitted"}
+		if c.next != nil {
+			ok["next"] = c.next
+		}
+		w.answer(key, q.out["id"], map[string]any{"ok": ok})
+		if a := <-sent; a.out["state"] != "submitted" || a.out["next"] != c.want {
+			t.Error(c.next, a.out)
+		}
+		if again := w.must(200, "GET", "/api/sends/"+text(message(n+1, "")["id"]), nil); again["next"] != c.want {
+			t.Error(again)
+		}
+	}
+}
+
 func TestSendingNeedsAFreshPasskeyAndAProperMessage(t *testing.T) {
 	w, d, key := sender(t)
 	for name, m := range map[string]map[string]any{

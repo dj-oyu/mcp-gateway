@@ -234,3 +234,30 @@ fn the_turn_is_known_however_long_it_is() {
     let since = p.items.last().unwrap().id.clone();
     assert_eq!(h.0.history(ID, None, Some(&since)).unwrap().items[0].turn, "start");
 }
+
+#[test]
+fn only_a_closed_conversation_of_the_folder_is_resumed() {
+    // Found out before the screen is looked for, so that it can be tried anywhere.
+    let h = Home::new(&asked("a", "x"));
+    let near = h.0.dir.join("projects/D--work/near.jsonl");
+    let far = h.0.dir.join("projects/D--other/far.jsonl");
+    std::fs::create_dir_all(far.parent().unwrap()).unwrap();
+    for f in [&near, &far] {
+        std::fs::write(f, asked("b", "y")).unwrap();
+    }
+    h.session(json!({}));
+    assert!(h.0.resumable(ID, "near").is_ok());
+    for id in ["far", "none", ID] {
+        assert!(h.0.resumable(ID, id).is_err(), "{id}");
+    }
+}
+
+#[test]
+fn a_new_conversation_has_begun_with_its_first_line() {
+    let h = Home::new("");
+    assert!(!h.0.begun(ID) && !h.0.begun("none"));
+    h.write(&row("a", "system", json!({"subtype": "other"})));
+    assert!(!h.0.begun(ID));
+    h.write(&asked("b", "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"));
+    assert!(h.0.begun(ID));
+}

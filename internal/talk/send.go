@@ -58,6 +58,7 @@ type send struct {
 	// "queued" | "handed" | "submitted" | "refused" | "expired" | "cancelled" | "unknown"
 	State string `json:"state"`
 	Why   string `json:"why,omitempty"`
+	Next  string `json:"next,omitempty"` // the conversation that took the place of this one
 }
 
 const sendTable = `
@@ -67,13 +68,13 @@ CREATE TABLE IF NOT EXISTS sends (
   handed_at INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'queued', why TEXT NOT NULL DEFAULT '');`
 
 const sendColumns = `SELECT s.id, s.op, s.node, s.client, s.conversation, coalesce(p.name, ''), s.chars, s.images, s.at, s.handed_at,
-	s.state, s.why FROM sends s LEFT JOIN passkeys p ON p.id = s.key `
+	s.state, s.why, s.next FROM sends s LEFT JOIN passkeys p ON p.id = s.key `
 
 // shown turns silence into a word: time alone ends what is queued or handed.
 func (s *store) shown(scan func(...any) error) (send, error) {
 	var v send
 	var handed int64
-	err := scan(&v.ID, &v.Op, &v.Node, &v.Client, &v.Conv, &v.By, &v.Chars, &v.Images, &v.At, &handed, &v.State, &v.Why)
+	err := scan(&v.ID, &v.Op, &v.Node, &v.Client, &v.Conv, &v.By, &v.Chars, &v.Images, &v.At, &handed, &v.State, &v.Why, &v.Next)
 	now := s.now().UnixMilli()
 	switch {
 	case v.State == "queued" && now-v.At > queueLife.Milliseconds():
@@ -147,11 +148,11 @@ func (s *store) claim(id string) bool {
 }
 
 // settle takes the word of the machine that was handed the send, also when it comes late.
-func (s *store) settle(id, node, state, why string) error {
+func (s *store) settle(id, node, state, why, next string) error {
 	if r := []rune(why); len(r) > 300 {
 		why = string(r[:300])
 	}
-	_, err := s.db.Exec(`UPDATE sends SET state = ?, why = ? WHERE id = ? AND node = ? AND state = 'handed'`, state, why, id, node)
+	_, err := s.db.Exec(`UPDATE sends SET state = ?, why = ?, next = ? WHERE id = ? AND node = ? AND state = 'handed'`, state, why, next, id, node)
 	return err
 }
 
@@ -162,18 +163,22 @@ func withdraw(tx *sql.Tx, where string, arg any) error {
 
 // outcome reads the answer of a machine. An error means that nothing was sent; an answer that
 // makes no sense leaves the send "handed", which soon reads "unknown".
-func outcome(a answer) (state, why string, ok bool) {
+func outcome(a answer) (state, why, next string, ok bool) {
 	if a.Problem != nil {
-		return "refused", a.Problem.Why, true
+		return "refused", a.Problem.Why, "", true
 	}
 	var v struct {
 		Outcome string `json:"outcome"`
 		Why     string `json:"why"`
+		Next    string `json:"next"`
 	}
 	if json.Unmarshal(a.OK, &v) != nil || (v.Outcome != "submitted" && v.Outcome != "unknown") {
-		return "", "", false
+		return "", "", "", false
 	}
-	return v.Outcome, v.Why, true
+	if !convRe.MatchString(v.Next) {
+		v.Next = "" // it becomes an address
+	}
+	return v.Outcome, v.Why, v.Next, true
 }
 
 // sendTo serves everything in sendOps. The same ID again gets the result of the first.
@@ -247,8 +252,8 @@ func (s *Service) sendTo(op string) handler {
 
 // answered passes on what a machine says. A send is settled even if nobody waits for it any more.
 func (s *Service) answered(node, id string, a answer) (bool, error) {
-	if state, why, ok := outcome(a); ok {
-		if err := s.store.settle(id, node, state, why); err != nil {
+	if state, why, next, ok := outcome(a); ok {
+		if err := s.store.settle(id, node, state, why, next); err != nil {
 			return false, err
 		}
 	}

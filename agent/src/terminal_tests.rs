@@ -57,7 +57,7 @@ fn touched(f: &Fake) -> Vec<String> {
 #[test]
 fn a_message_is_pasted_checked_and_sent_without_enter() {
     let f = fake();
-    assert_eq!(tell(&f, "  続けて\n").unwrap(), Sent { outcome: "submitted", why: String::new() });
+    assert_eq!(tell(&f, "  続けて\n").unwrap(), Sent::done());
     let calls = touched(&f);
     assert_eq!(calls.len(), 2);
     assert!(calls[0].contains("paste-buffer -p -r -d") && calls[0].ends_with("-t %4"));
@@ -66,7 +66,7 @@ fn a_message_is_pasted_checked_and_sent_without_enter() {
 
 #[test]
 fn what_claude_would_obey_is_not_sent() {
-    for text in ["/clear", " /clear", "\n!rm -rf x", "!ls", ":q", " EXIT ", "quit", "", "a\x1b[201~b", "a\rb"] {
+    for text in ["/model x", " /etc/hosts を見て", "\n!rm -rf x", "!ls", ":q", " EXIT ", "quit", "", "a\x1b[201~b", "a\rb"] {
         let f = fake();
         assert!(tell(&f, text).is_err(), "{text:?}");
         assert!(touched(&f).is_empty(), "{text:?}");
@@ -192,4 +192,27 @@ fn changed_keys_are_not_trusted() {
         assert_eq!(keys_are_known(&file), fine, "{s}");
     }
     std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn some_commands_can_be_given() {
+    for (text, order) in [("/clear", Order::Clear), (" /new ", Order::Clear), ("/quit", Order::Quit), ("/exit", Order::Quit), ("/resume 0199-a", Order::Resume("0199-a")),
+        ("/compact", Order::Other), ("/compact 試験の結果は残す", Order::Other), ("/rename 名前", Order::Other), ("/plan", Order::Other), ("/init", Order::Other)] {
+        assert_eq!(command(text), Some(order), "{text}");
+        let f = fake();
+        assert_eq!(tell(&f, text).unwrap().outcome, "submitted", "{text}");
+        assert_eq!(touched(&f).len(), 2);
+    }
+    for text in ["/resume", "/resume a b", "/resume ../x", "/rename", "/model opus", "/usage", "/clear all", "/clear\nx", "/compact\nx", "/clearx", "/CLEAR", "/permissions", "!ls", "exit", "clear"] {
+        assert_eq!(command(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_command_must_be_there_to_the_letter() {
+    for other in ["clear", "/clear x", "x /clear", "/new"] {
+        let f = Fake { after: Box::new(move |_| drawn(other)), ..fake() };
+        why(tell(&f, "/clear"));
+        assert_eq!(touched(&f).len(), 1, "{other}");
+    }
 }

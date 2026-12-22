@@ -312,8 +312,16 @@ async function settings() {
 // What can be done from here besides reading and writing differs.
 const apps = {
   codex: { name: 'Codex', maker: 'OpenAI', stops: true, rules: true, tellsOpen: true },
-  claude: { name: 'Claude', maker: 'Anthropic', tellsOpen: true, elsewhere: true },
+  claude: {
+    name: 'Claude', maker: 'Anthropic', tellsOpen: true,
+    elsewhere: 'ここから返信できるのは、Linux の tmux の中で開かれ、入力待ちになっている会話です。ほかは、その機器の Claude で Remote Control をオンにしてください（/remote-control）。',
+    commands: '使える命令: /clear、/compact、/resume、/rename 名前、/plan、/init、/quit',
+  },
   antigravity: { name: 'Antigravity', maker: 'Google' },
+  'antigravity-cli': {
+    name: 'Antigravity CLI', maker: 'Google', tellsOpen: true,
+    elsewhere: 'ここでは読むことだけできます。返信するには、その機器の端末で /remote-control をオンにし、Antigravity の公式の画面を使ってください。',
+  },
 };
 const states = { active: '作業中', blocked: '確認待ち', idle: '入力待ち' };
 // Without knowing what is open, every old conversation would seem to wait for an answer.
@@ -459,8 +467,8 @@ function makeList() {
     const m = shown.length === 1 ? shown[0] : null;
     if (m && !m.online) return [`${labelOf(m.name)} は今つながっていません。最後の接続: ${when(m.seen_at)}`];
     if (m?.why) return [`${labelOf(m.name)}: ${m.why}`];
-    const client = Object.keys(apps).find((x) => maker && made(x)) || 'codex';
-    if (m?.from[client].why) return [`${labelOf(m.name)} の ${apps[client].name}: ${m.from[client].why}`];
+    const mine = maker ? Object.keys(apps).filter(made) : ['codex'], client = mine[0];
+    if (m && mine.every((x) => m.from[x].why)) return [`${labelOf(m.name)} の ${apps[client].name}: ${m.from[client].why}`];
     if (any) return [];
     if (shown.some((x) => x.online && !x.read)) return ['読み込み中…'];
     if (shown.every((x) => !x.online)) return ['つながっている機器がありません。'];
@@ -942,7 +950,7 @@ function replyBox(path, app, now) {
   box.setAttribute('aria-label', '返信');
   const told = el('p', { className: 'told' }), rules = el('p', { className: 'soft rules' });
   told.setAttribute('role', 'status');
-  let pending = null, rulesFor = '';
+  let pending = null, rulesFor = '', next = ''; // the conversation that took the place of this one
   const models = modelPicker(path), pics = shotPicker((t) => { told.textContent = t; });
 
   const fit = () => {
@@ -965,8 +973,26 @@ function replyBox(path, app, now) {
     }
     told.textContent = outcomeOf(r);
     if (r.why) told.textContent += `（${r.why}）`;
+    next = r.next || '';
     lookNow();
     return r.state;
+  };
+  // The terminal would open a list that nobody can use from here, so there is one here.
+  const picks = el('div', { className: 'asks queue', hidden: true });
+  const pickOther = async () => {
+    const all = await call('GET', path.slice(0, path.lastIndexOf('/')));
+    const items = all.items.filter((c) => c.state === 'closed' && c.folder === now().folder).slice(0, 8);
+    const row = (c) => el('div', { className: 'queued' },
+      el('div', { className: 'text' }, el('div', { textContent: c.name || '（名前なし）' }), el('small', { textContent: ago(c.updated_at * 1000) })),
+      act(el('button', { type: 'button', textContent: '開く' }), async () => {
+        box.value = '/resume ' + c.id;
+        picks.hidden = true;
+        send.click();
+      }));
+    const back = el('button', { type: 'button', className: 'quiet', textContent: 'やめる' });
+    back.addEventListener('click', () => { picks.hidden = true; });
+    picks.replaceChildren(el('p', { textContent: items.length ? 'この端末で開き直す会話を選んでください。今の会話は閉じます。' : '同じフォルダに、開き直せる会話がありません。' }), ...items.map(row), back);
+    picks.hidden = false;
   };
   const send = act(el('button', { type: 'button', textContent: '送る' }), async () => {
     const { turn, state, unread } = now();
@@ -978,6 +1004,8 @@ function replyBox(path, app, now) {
       toEnd();
       return;
     }
+    if (app.commands && text === '/resume') return pickOther();
+    if (app.commands && /^\/(quit|exit)$/.test(text) && !confirm('その機器の Claude Code を終了しますか？ ここからは開き直せません。')) return;
     // The same text after a failure is the same message, so that it cannot arrive twice.
     const op = state === 'closed' ? 'queue' : 'send', picked = op === 'send' && state === 'idle' ? models.get() : {};
     const same = JSON.stringify([text, picked, images.map((i) => i.id)]);
@@ -993,6 +1021,10 @@ function replyBox(path, app, now) {
     models.clear();
     pics.clear();
     fit();
+    if (next) { // back still leads to the list
+      history.replaceState(history.state, '', path.slice(0, path.lastIndexOf('/') + 1).replace('/api/nodes/', '/c/') + next);
+      return move();
+    }
     if (touched > pressed) return;
     follow(8000); // until it is in the conversation
     toEnd();
@@ -1007,13 +1039,14 @@ function replyBox(path, app, now) {
   });
   box.addEventListener('input', () => {
     drafts.set(here, box.value);
-    told.textContent = '';
+    told.textContent = app.commands && box.value.startsWith('/') ? app.commands : '';
+    picks.hidden = true;
     fit();
   });
   box.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) send.click();
   });
-  reply.replaceChildren(told, rules, models.box, pics.row, el('div', { className: 'write' }, pics.button, box, send), pics.input, stop);
+  reply.replaceChildren(told, picks, rules, models.box, pics.row, el('div', { className: 'write' }, pics.button, box, send), pics.input, stop);
 
   const show = (c, turn) => {
     const writes = !!turn && (c.can_queue || c.can_reply && ['idle', 'active'].includes(c.state)), works = !!app.stops && (c.state === 'active' || c.state === 'blocked');
@@ -1089,7 +1122,7 @@ async function conversation(node, client, id) {
     elsewhere.dataset.url = url;
     elsewhere.replaceChildren(url
       ? el('a', { className: 'button', href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Claude の画面で返信する' })
-      : el('span', { className: 'soft', textContent: 'ここから返信できるのは、Linux の tmux の中で開かれ、入力待ちになっている会話です。ほかは、その機器の Claude で Remote Control をオンにしてください（/remote-control）。' }));
+      : el('span', { className: 'soft', textContent: app.elsewhere }));
   };
   let items = [], next = null, drawn = false, grown = false, state = '', called = null;
   const name = (c) => bar(c.name || '（名前なし）', badge(c),
@@ -1144,7 +1177,7 @@ async function conversation(node, client, id) {
     draw();
     scrollTo(0, document.documentElement.scrollHeight - below);
   });
-  const below = replyBox(path, app, () => ({ turn: items.at(-1)?.turn, state, unread: grown && !nearEnd() }));
+  const below = replyBox(path, app, () => ({ turn: items.at(-1)?.turn, state, folder: called?.folder, unread: grown && !nearEnd() }));
   const question = questionBox(path, below, () => ({ state }));
   const queue = waitingBox(below, () => ({ turn: items.at(-1)?.turn }));
   view.replaceChildren(more, entries, asks, question.box, queue.box, elsewhere, closed);
