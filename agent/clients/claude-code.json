@@ -1,0 +1,20 @@
+{
+  "session": ["/session_id"],
+  "folder": ["/cwd"],
+  "event": "/hook_event_name",
+  "agent": "/agent_id",
+  "rules": [
+    {"event": ["UserPromptSubmit"], "kind": "running"},
+    {"event": ["PermissionRequest"], "when": {"/tool_name": ["AskUserQuestion"]}, "kind": "blocked", "wait": "{/tool_name}", "needs": "decide", "text": "質問に答えてください"},
+    {"event": ["PermissionRequest"], "when": {"/tool_name": ["ExitPlanMode"]}, "kind": "blocked", "wait": "{/tool_name}", "needs": "review", "text": "計画の確認を求めています"},
+    {"event": ["PermissionRequest"], "kind": "blocked", "wait": "{/tool_name}", "needs": "decide", "text": "{/tool_name} の実行許可を求めています"},
+    {"event": ["Notification"], "when": {"/notification_type": ["permission_prompt"]}, "kind": "blocked", "fallback": true, "needs": "decide", "text": "許可を求めています"},
+    {"event": ["Notification"], "when": {"/notification_type": ["elicitation_dialog", "elicitation_url_dialog"]}, "kind": "blocked", "wait": "elicitation", "needs": "info", "text": "MCP サーバーが入力を求めています"},
+    {"event": ["Notification"], "when": {"/notification_type": ["elicitation_complete", "elicitation_response"]}, "kind": "running", "resume": true, "wait": "elicitation"},
+    {"event": ["PostToolUse", "PostToolUseFailure"], "kind": "running", "resume": true, "wait": "{/tool_name}"},
+    {"event": ["PostToolBatch", "SubagentStop"], "kind": "running", "resume": true, "wait": "*"},
+    {"event": ["Stop"], "kind": "done", "needs": "review", "text": "応答が終わりました"},
+    {"event": ["StopFailure"], "kind": "failed", "needs": "review", "text": "エラーで止まりました（{/error}）"},
+    {"event": ["Interrupt", "SessionEnd"], "kind": "closed"}
+  ]
+}

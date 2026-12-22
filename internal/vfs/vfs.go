@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
@@ -21,6 +22,22 @@ const (
 	maxPipelineStages = 8
 	maxOutputBytes    = 64 * 1024
 )
+
+// ToolDescription and Instructions are the only texts every connected agent reads, so they start
+// with what the gateway can do for the user. Shared by all MCP entrances.
+const (
+	ToolDescription = "Notify the user's phone and status board when blocked, failed or done (通知/スマホ): run `/mcp/tools/notify --help`. " +
+		"Execute Unix-like discovery and tool invocation commands against the virtual /mcp filesystem (ls, grep, find, cat, head, tail, /mcp/tools/<name>, wait, kill, pipes |)."
+	Instructions = "This gateway can notify the user's phone and status board. When work the user asked for is finished, has failed, or needs their decision while they may be away, " +
+		"call mcp_exec with `/mcp/tools/notify --help` and follow it. Find other tools with `ls -l /mcp/tools`."
+)
+
+// Attention is the built-in notification feature (internal/attention).
+type Attention interface {
+	NotifyCommand(ctx context.Context, args []string, stdin string) (string, error)
+	ListFiles(ctx context.Context) ([]string, error)
+	ReadFile(ctx context.Context, name string) (string, error)
+}
 
 type ResourceReader interface {
 	ReadResource(ctx context.Context, serverURL, uri string) (string, error)
@@ -37,6 +54,7 @@ type Executor struct {
 	reg     *registry.Registry
 	disp    *dispatcher.Dispatcher
 	resRead ResourceReader
+	attn    Attention // nil when not mounted
 }
 
 func New(reg *registry.Registry, disp *dispatcher.Dispatcher, resRead ResourceReader) *Executor {
@@ -45,6 +63,24 @@ func New(reg *registry.Registry, disp *dispatcher.Dispatcher, resRead ResourceRe
 		disp:    disp,
 		resRead: resRead,
 	}
+}
+
+// MountAttention adds /mcp/tools/notify and /mcp/attention. Call it before serving.
+func (e *Executor) MountAttention(a Attention) {
+	e.attn = a
+	e.reg.RegisterBuiltin(registry.ToolDef{Name: "notify", Description: attention.NotifyDescription})
+}
+
+// attentionFiles returns the full paths under /mcp/attention.
+func (e *Executor) attentionFiles(ctx context.Context) ([]string, error) {
+	if e.attn == nil {
+		return nil, nil
+	}
+	names, err := e.attn.ListFiles(ctx)
+	for i := range names {
+		names[i] = "/mcp/attention/" + names[i]
+	}
+	return names, err
 }
 
 func (e *Executor) Exec(ctx context.Context, sessionID, commandLine, initialStdin string) ExecResult {
@@ -85,7 +121,7 @@ func (e *Executor) execStage(ctx context.Context, sessionID string, args []strin
 
 	switch cmd {
 	case "ls":
-		return e.cmdLS(rest)
+		return e.cmdLS(ctx, rest)
 	case "cat":
 		return e.cmdCat(ctx, rest, stdin)
 	case "head":
@@ -95,7 +131,7 @@ func (e *Executor) execStage(ctx context.Context, sessionID string, args []strin
 	case "grep":
 		return e.cmdGrep(ctx, rest, stdin)
 	case "find":
-		return e.cmdFind(rest)
+		return e.cmdFind(ctx, rest)
 	case "wait", "/mcp/jobs/wait":
 		return e.cmdWait(ctx, rest)
 	case "kill":
@@ -122,7 +158,7 @@ func cleanMCPPath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-func (e *Executor) cmdLS(args []string) ExecResult {
+func (e *Executor) cmdLS(ctx context.Context, args []string) ExecResult {
 	longFmt := false
 	target := "/mcp"
 	for _, a := range args {
@@ -143,6 +179,17 @@ func (e *Executor) cmdLS(args []string) ExecResult {
 	switch {
 	case p == "/mcp":
 		lines = []string{"status", "tools/", "servers/", "resources/", "jobs/"}
+		if e.attn != nil {
+			lines = append(lines, "attention/")
+		}
+	case p == "/mcp/attention" && e.attn != nil:
+		files, err := e.attentionFiles(ctx)
+		if err != nil {
+			return ExecResult{Stderr: err.Error(), ExitCode: 1}
+		}
+		for _, f := range files {
+			lines = append(lines, path.Base(f))
+		}
 	case p == "/mcp/tools":
 		for _, t := range e.reg.ListExposedTools() {
 			if longFmt {
@@ -224,6 +271,8 @@ func (e *Executor) readVirtualFile(ctx context.Context, p string) (string, error
 			return "", fmt.Errorf("tool not found: %s", p)
 		}
 		return formatToolHelp(t), nil
+	case strings.HasPrefix(p, "/mcp/attention/") && e.attn != nil:
+		return e.attn.ReadFile(ctx, strings.TrimPrefix(p, "/mcp/attention/"))
 	case strings.HasPrefix(p, "/mcp/jobs/"):
 		jobID := strings.TrimPrefix(p, "/mcp/jobs/")
 		j, ok := e.disp.GetJob(jobID)
@@ -395,7 +444,10 @@ func (e *Executor) cmdGrep(ctx context.Context, args []string, stdin string) Exe
 		if err != nil {
 			return ExecResult{Stderr: err.Error(), ExitCode: 1}
 		}
-		files := e.collectFilesUnder(p, recursive)
+		files, err := e.collectFilesUnder(ctx, p, recursive)
+		if err != nil {
+			return ExecResult{Stderr: err.Error(), ExitCode: 1}
+		}
 		for _, fp := range files {
 			content, err := e.readVirtualFile(ctx, fp)
 			if err != nil {
@@ -419,7 +471,7 @@ func (e *Executor) cmdGrep(ctx context.Context, args []string, stdin string) Exe
 	return ExecResult{Stdout: strings.Join(matches, "\n") + "\n", ExitCode: 0}
 }
 
-func (e *Executor) collectFilesUnder(p string, recursive bool) []string {
+func (e *Executor) collectFilesUnder(ctx context.Context, p string, recursive bool) ([]string, error) {
 	var files []string
 	switch {
 	case p == "/mcp/tools" && recursive:
@@ -436,17 +488,26 @@ func (e *Executor) collectFilesUnder(p string, recursive bool) []string {
 		}
 	case p == "/mcp" && recursive:
 		files = append(files, "/mcp/status")
-		files = append(files, e.collectFilesUnder("/mcp/tools", true)...)
-		files = append(files, e.collectFilesUnder("/mcp/resources", true)...)
-		files = append(files, e.collectFilesUnder("/mcp/jobs", true)...)
+		for _, dir := range []string{"/mcp/tools", "/mcp/resources", "/mcp/jobs", "/mcp/attention"} {
+			sub, err := e.collectFilesUnder(ctx, dir, true)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, sub...)
+		}
+	case p == "/mcp/attention" && recursive:
+		var err error
+		if files, err = e.attentionFiles(ctx); err != nil {
+			return nil, err
+		}
 	default:
 		files = append(files, p)
 	}
 	sort.Strings(files)
-	return files
+	return files, nil
 }
 
-func (e *Executor) cmdFind(args []string) ExecResult {
+func (e *Executor) cmdFind(ctx context.Context, args []string) ExecResult {
 	root := "/mcp"
 	nameGlob := ""
 	typeFilter := ""
@@ -506,6 +567,16 @@ func (e *Executor) cmdFind(args []string) ExecResult {
 	for _, j := range e.disp.ListJobs() {
 		all = append(all, node{"/mcp/jobs/" + j.ID, false})
 	}
+	if e.attn != nil {
+		files, err := e.attentionFiles(ctx)
+		if err != nil {
+			return ExecResult{Stderr: err.Error(), ExitCode: 1}
+		}
+		all = append(all, node{"/mcp/attention", true})
+		for _, f := range files {
+			all = append(all, node{f, false})
+		}
+	}
 
 	var out []string
 	for _, n := range all {
@@ -550,6 +621,10 @@ func (e *Executor) cmdTool(ctx context.Context, sessionID, rawPath string, args 
 	}
 	if !ok {
 		return ExecResult{Stderr: "tool not found: " + p, ExitCode: 127}
+	}
+
+	if resolved.Builtin {
+		return e.cmdNotify(ctx, resolved, args, stdin)
 	}
 
 	toolArgs := make(map[string]any)
@@ -632,6 +707,18 @@ func (e *Executor) cmdTool(ctx context.Context, sessionID, rawPath string, args 
 	return ExecResult{Stdout: out, Content: richContent, ExitCode: 0}
 }
 
+// cmdNotify runs the only built-in tool. Without arguments it explains itself.
+func (e *Executor) cmdNotify(ctx context.Context, tool registry.ExposedTool, args []string, stdin string) ExecResult {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		return ExecResult{Stdout: formatToolHelp(tool), ExitCode: 0}
+	}
+	out, err := e.attn.NotifyCommand(ctx, args, stdin)
+	if err != nil {
+		return ExecResult{Stderr: err.Error(), ExitCode: 1}
+	}
+	return ExecResult{Stdout: out, ExitCode: 0}
+}
+
 func (e *Executor) cmdWait(ctx context.Context, args []string) ExecResult {
 	if len(args) == 0 {
 		return ExecResult{Stderr: "usage: wait <job_id> [--timeout 30s]", ExitCode: 2}
@@ -669,6 +756,9 @@ func (e *Executor) cmdKill(args []string) ExecResult {
 }
 
 func formatToolHelp(t registry.ExposedTool) string {
+	if t.Builtin {
+		return attention.NotifyHelp
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Tool: %s (server: %s, remote: %s)\n", t.ExposedName, t.Server, t.Tool.Name)
 	if t.Tool.Description != "" {

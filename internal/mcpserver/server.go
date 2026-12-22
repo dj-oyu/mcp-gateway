@@ -98,6 +98,7 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 					"name":    "mcp-gateway",
 					"version": "0.1.0",
 				},
+				"instructions": vfs.Instructions,
 			},
 		})
 	case "ping":
@@ -114,7 +115,7 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 				"tools": []map[string]any{
 					{
 						"name":        "mcp_exec",
-						"description": "Execute Unix-like discovery and tool invocation commands against the virtual /mcp filesystem (ls, grep, find, cat, head, tail, /mcp/tools/<name>, wait, kill, pipes |).",
+						"description": vfs.ToolDescription,
 						"inputSchema": map[string]any{
 							"type": "object",
 							"properties": map[string]any{

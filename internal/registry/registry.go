@@ -78,6 +78,7 @@ type ExposedTool struct {
 	Server      string
 	ServerURL   string
 	AuthToken   string `json:"-"`
+	Builtin     bool   `json:"-"` // served by the gateway itself
 	Tool        ToolDef
 }
 
@@ -127,6 +128,7 @@ type Config struct {
 type Registry struct {
 	mu            sync.RWMutex
 	servers       map[string]*serverEntry
+	builtins      map[string]ToolDef
 	prober        Prober
 	probeTimeout  time.Duration
 	internalToken string
@@ -144,6 +146,7 @@ func New(cfg Config) *Registry {
 	}
 	return &Registry{
 		servers:       make(map[string]*serverEntry),
+		builtins:      make(map[string]ToolDef),
 		prober:        cfg.Prober,
 		probeTimeout:  timeout,
 		internalToken: cfg.InternalToken,
@@ -167,6 +170,14 @@ func (r *Registry) StartSweeper(ctx context.Context, interval time.Duration) {
 			}
 		}
 	}()
+}
+
+// RegisterBuiltin reserves an unqualified name for a tool of the gateway itself. A backend tool
+// with the same name is always exposed as <server>:<tool>.
+func (r *Registry) RegisterBuiltin(tool ToolDef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.builtins[tool.Name] = tool
 }
 
 // RegisterStatic mounts a permanent local backend (e.g. stdio://esp32s3-hw) that does not expire via TTL.
@@ -383,6 +394,10 @@ func (r *Registry) ListExposedTools() []ExposedTool {
 	}
 
 	var out []ExposedTool
+	for name, t := range r.builtins {
+		counts[name]++
+		out = append(out, ExposedTool{ExposedName: name, Server: "gateway", Builtin: true, Tool: t})
+	}
 	for _, e := range online {
 		for _, t := range e.tools {
 			exposed := t.Name

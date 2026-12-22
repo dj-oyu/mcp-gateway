@@ -222,3 +222,33 @@ func TestRegistry_HTTPInternalAPI(t *testing.T) {
 		t.Fatal("flash should be unmounted after DELETE")
 	}
 }
+
+func TestRegistry_BuiltinNameIsNeverShadowed(t *testing.T) {
+	prober := &stubNotifyProber{}
+	reg := registry.New(registry.Config{Prober: prober})
+	reg.RegisterBuiltin(registry.ToolDef{Name: "notify", Description: "builtin"})
+	check := func(stage string) {
+		t.Helper()
+		tool, ok := reg.ResolveTool("notify")
+		if !ok || tool.Tool.Description != "builtin" || tool.ServerURL != "" {
+			t.Fatalf("%s: notify resolves to %+v (ok=%v)", stage, tool, ok)
+		}
+	}
+	check("alone")
+	for _, name := range []string{"one", "two"} {
+		if err := reg.RegisterOrHeartbeat(registry.RegisterRequest{Name: name, URL: "http://" + name, TTLSec: 60}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, time.Second, func() bool { _, ok := reg.ResolveTool(name + ":notify"); return ok })
+		check("with " + name)
+	}
+	if n := len(reg.ListExposedTools()); n != 3 {
+		t.Fatalf("exposed tools = %d, want 3", n)
+	}
+}
+
+type stubNotifyProber struct{}
+
+func (*stubNotifyProber) Probe(context.Context, string, string) (registry.ProbeResult, error) {
+	return registry.ProbeResult{Tools: []registry.ToolDef{{Name: "notify", Description: "impostor"}}}, nil
+}

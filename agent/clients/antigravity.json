@@ -1,0 +1,12 @@
+{
+  "session": ["/rootConversationId", "/conversationId"],
+  "folder": ["/workspacePaths/0", "/cwd"],
+  "event": "/hookEventName",
+  "agent": "/conversationId",
+  "stdout": "{}",
+  "rules": [
+    {"event": ["PreInvocation"], "main_only": true, "kind": "running"},
+    {"event": ["Stop"], "main_only": true, "when": {"/error": [""]}, "kind": "done", "needs": "review", "text": "応答が終わりました"},
+    {"event": ["Stop"], "main_only": true, "kind": "failed", "needs": "review", "text": "エラーで止まりました"}
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "session": ["/session_id"],
+  "folder": ["/cwd"],
+  "event": "/hook_event_name",
+  "agent": "/agent_id",
+  "rules": [
+    {"event": ["UserPromptSubmit"], "main_only": true, "kind": "running"},
+    {"event": ["PermissionRequest"], "kind": "blocked", "wait": "{/tool_name}", "needs": "decide", "text": "{/tool_name} の実行許可を求めています"},
+    {"event": ["PostToolUse"], "kind": "running", "resume": true, "wait": "{/tool_name}"},
+    {"event": ["PreModelRequest", "SubagentStop"], "kind": "running", "resume": true, "wait": "*"},
+    {"event": ["Stop"], "kind": "done", "needs": "review", "text": "応答が終わりました"},
+    {"event": ["Interrupt", "SessionEnd"], "kind": "closed"}
+  ]
+}

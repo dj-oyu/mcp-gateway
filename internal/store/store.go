@@ -233,7 +233,7 @@ func Open(dbPath string) (*Store, error) {
 			return nil, fmt.Errorf("exec %q: %w", p, err)
 		}
 	}
-	if _, err := db.Exec(schemaSQL); err != nil {
+	if _, err := db.Exec(schemaSQL + attentionSchemaSQL); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}

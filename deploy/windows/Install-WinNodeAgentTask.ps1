@@ -15,6 +15,8 @@ param(
     # Optional: loopback port of a local broker that the runner only reports in its log (0 = off).
     # The broker is started by its own logon task, never by this agent.
     [int]$BrokerPort = 0,
+    # Optional: name of this PC for app hooks (a-z 0-9 - _). Unset = keep what node-agent.env has.
+    [string]$NodeName = "",
     # Deprecated, ignored (kept so older command lines still run).
     [string]$BrokerExe = "",
     [string]$BrokerConfig = "",
@@ -131,6 +133,7 @@ $managed = [ordered]@{
 if ($PSBoundParameters.ContainsKey("ListenPort") -or -not ($existing -match '^\s*NODE_LISTEN_PORT\s*=\s*\S')) {
     $managed["NODE_LISTEN_PORT"] = $ListenPort
 }
+if ($NodeName) { $managed["NODE_NAME"] = $NodeName }
 $obsolete = @("BROKER_EXE", "BROKER_CONFIG", "WEBUI_PORT")
 if ($BrokerPort -gt 0) { $managed["BROKER_PORT"] = $BrokerPort }
 elseif ($PSBoundParameters.ContainsKey("BrokerPort")) { $obsolete += "BROKER_PORT" }

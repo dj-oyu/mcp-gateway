@@ -51,6 +51,7 @@ Windows PC 上の各 MCP ワーカー（`esp-device-broker-mcp`, `pi-sandbox` �
 
 - **衝突なし**: ツール名 `T` を提供している `Online` サーバーが 1 台だけの場合、`/mcp/tools/T` として公開する。
 - **衝突あり**: 複数の `Online` サーバー（例: `esp-broker` と `pi-sandbox`）が同名のツール `T` を提供している場合、衝突したツールはすべて `<server>:<tool>` 形式（例: `/mcp/tools/esp-broker:status`, `/mcp/tools/pi-sandbox:status`）に名前修飾して公開し、修飾なしの `/mcp/tools/T` は公開しない。
+- **組み込みツール**: gateway 自身のツール（`notify`）の名前は予約する。`/mcp/tools/notify` は常に組み込みを指し、同名のバックエンドツールは 1 台だけでも `<server>:notify` として公開する（[06](./06-attention.md) §5.1）。
 - **サーバー別空間**: `/mcp/servers/<server>/tools/<tool>` および `/mcp/servers/<server>/resources/<path>` では常に非修飾名でアクセス可能とする。
 
 ## 2. MCP 単一ツールインターフェース (`mcp_exec`)
@@ -101,6 +102,9 @@ Gateway がクライアントへ `tools/list` で公開するツールは `mcp_e
     <exposed_resource_path>         # 統合リソース一覧（衝突時は <server>/<path>）
   jobs/
     <job_id>                        # 非同期ジョブの状態・ログ出力
+  attention/                        # 人間待ちの通知（06-attention.md）
+    open                            # 未解決の一覧（優先度順）
+    <item_id>                       # 1 件の全文 (JSON)
 ```
 
 ### 3.2 サポートコマンド一覧

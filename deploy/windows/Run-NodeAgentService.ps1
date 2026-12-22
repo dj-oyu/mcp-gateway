@@ -18,6 +18,9 @@
 #   NODE_GATEWAY_URL, GW_INTERNAL_TOKEN, NODE_LISTEN_PORT, NODE_CONF_DIR   (required by the agent)
 #   NODE_AGENT_EXE   optional, default mcp-node-agent.exe next to this script if present,
 #                    else <repo>\agent\target\release\mcp-node-agent.exe
+#   NODE_LISTEN_HOST optional, e.g. 127.0.0.1 for a PC without MCP servers: no waiting for the
+#                    Tailscale address and no port open to other machines
+#   NODE_NAME        optional, name of this PC; turns on the door for app hooks (deploy/hooks)
 #   BROKER_PORT      optional, loopback port of a local broker to report in the log (not started)
 # ASCII only: Windows PowerShell 5.1 and PowerShell 7 compatible.
 
@@ -73,6 +76,9 @@ function Wait-TailscaleIPv4 {
         $waited += 5
     }
 }
+
+# The agent writes UTF-8; Windows PowerShell 5.1 would read it with the OEM code page.
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch {}
 
 foreach ($line in Get-Content $EnvFile) {
     $t = $line.Trim()
@@ -202,7 +208,7 @@ if ($env:BROKER_EXE) {
 
 try {
     while ($true) {
-        $winIP = Wait-TailscaleIPv4
+        $winIP = if ($env:NODE_LISTEN_HOST) { $env:NODE_LISTEN_HOST } else { Wait-TailscaleIPv4 }
         $env:NODE_LISTEN_ADDR = "${winIP}:${port}"
         $env:NODE_ADVERTISE_BASE_URL = "http://${winIP}:${port}"
 

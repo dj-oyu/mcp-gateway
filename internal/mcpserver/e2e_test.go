@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpserver"
@@ -100,11 +101,12 @@ func TestE2E_OAuthDiscoveryVFSAndZeroCrossTalk(t *testing.T) {
 	reg := registry.New(registry.Config{Prober: cli, ProbeTimeout: 2 * time.Second})
 	disp := dispatcher.New(cli, time.Hour)
 	vfsExec := vfs.New(reg, disp, cli)
+	vfsExec.MountAttention(attention.New(attention.Config{Store: st}))
 	mcpSrv := mcpserver.New(vfsExec)
 
 	pubMux := http.NewServeMux()
 	oauthSrv.RegisterRoutes(pubMux)
-	pubMux.Handle("/mcp", oauthSrv.RequireBearer(mcpSrv))
+	pubMux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpSrv)))
 
 	intMux := http.NewServeMux()
 	reg.RegisterInternalRoutes(intMux)
@@ -193,7 +195,11 @@ func TestE2E_OAuthDiscoveryVFSAndZeroCrossTalk(t *testing.T) {
 	}
 
 	// 5. Initialize session & verify tools/list exposes ONLY mcp_exec
-	initRec, _ := callMCP("", 1, "initialize", map[string]any{})
+	initRec, initResp := callMCP("", 1, "initialize", map[string]any{})
+	instructions, _ := initResp["result"].(map[string]any)["instructions"].(string)
+	if !strings.Contains(instructions, "/mcp/tools/notify") || len([]rune(instructions)) > 512 {
+		t.Fatalf("instructions = %q", instructions)
+	}
 	sid := initRec.Header().Get("Mcp-Session-Id")
 	if sid == "" {
 		t.Fatal("missing Mcp-Session-Id")
@@ -203,6 +209,33 @@ func TestE2E_OAuthDiscoveryVFSAndZeroCrossTalk(t *testing.T) {
 	tools := listResp["result"].(map[string]any)["tools"].([]any)
 	if len(tools) != 1 || tools[0].(map[string]any)["name"] != "mcp_exec" {
 		t.Fatalf("expected single tool mcp_exec, got %+v", tools)
+	}
+	if desc := tools[0].(map[string]any)["description"].(string); !strings.HasPrefix(desc, "Notify the user's phone") {
+		t.Fatalf("the description must start with what the user cares about: %q", desc)
+	}
+
+	// An agent that follows the description can notify, under its own authenticated identity.
+	run := func(cmd string) (string, bool) {
+		t.Helper()
+		_, resp := callMCP(sid, 50, "tools/call", map[string]any{"name": "mcp_exec", "arguments": map[string]any{"command": cmd}})
+		res := resp["result"].(map[string]any)
+		return res["content"].([]any)[0].(map[string]any)["text"].(string), res["isError"].(bool)
+	}
+	if out, isErr := run("/mcp/tools/notify --help"); isErr || !strings.Contains(out, "--source") {
+		t.Fatalf("help: %s", out)
+	}
+	if out, isErr := run(`/mcp/tools/notify --source job-1 --kind blocked --text "A or B?"`); isErr || !strings.Contains(out, `"accepted"`) {
+		t.Fatalf("notify: %s", out)
+	}
+	open, err := st.ListOpenAttentionItems(context.Background())
+	if err != nil || len(open) != 1 || open[0].Event.Principal != "oauth:"+dcr.ClientID || open[0].Event.Label != "job-1 (gemini-cli)" {
+		t.Fatalf("open = %+v err=%v", open, err)
+	}
+	if out, isErr := run("cat /mcp/attention/open"); isErr || !strings.Contains(out, "A or B?") {
+		t.Fatalf("list: %s", out)
+	}
+	if out, isErr := run("/mcp/tools/notify --kind blocked --text x"); !isErr || !strings.Contains(out, "--source") {
+		t.Fatalf("missing source: %s", out)
 	}
 
 	// 6. Concurrent calls across two sessions to both workers -> verify ZERO cross-talk!

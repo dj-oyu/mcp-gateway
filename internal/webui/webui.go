@@ -15,9 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
 	"github.com/dj-oyu/mcp-gateway/internal/oauth"
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
+	"github.com/dj-oyu/mcp-gateway/internal/setup"
 	"github.com/dj-oyu/mcp-gateway/internal/store"
 )
 
@@ -35,6 +37,10 @@ type Config struct {
 	OIDC             oauth.OIDCProvider
 	Registry         *registry.Registry
 	Dispatcher       *dispatcher.Dispatcher
+	Setup            *setup.Service     // needs Attention
+	Attention        *attention.Service // nil leaves the attention screens out
+	AttentionStale   time.Duration      // silence after which a running source is "unknown"
+	PhoneEnabled     bool               // ntfy delivery is configured
 	Clock            func() time.Time
 }
 
@@ -49,6 +55,10 @@ type Server struct {
 	disp             *dispatcher.Dispatcher
 	now              func() time.Time
 	loginLimiter     *oauth.RateLimiter
+	attn             *attention.Service
+	setup            *setup.Service
+	attentionStale   time.Duration
+	phoneOn          bool
 }
 
 func NewServer(cfg Config) *Server {
@@ -68,6 +78,10 @@ func NewServer(cfg Config) *Server {
 		disp:             cfg.Dispatcher,
 		now:              clock,
 		loginLimiter:     oauth.NewRateLimiter(20, 60, time.Minute, clock),
+		attn:             cfg.Attention,
+		setup:            cfg.Setup,
+		attentionStale:   cfg.AttentionStale,
+		phoneOn:          cfg.PhoneEnabled,
 	}
 }
 
@@ -79,6 +93,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/logout", s.handleLogout)
 	mux.HandleFunc("GET /ui/{$}", s.handleDashboard)
 	mux.HandleFunc("GET /ui/api/status", s.handleAPIStatus)
+	if s.attn != nil {
+		s.registerAttentionRoutes(mux)
+	}
 	mux.HandleFunc("/ui/proxy/{server}", s.handleProxyRedirect)
 	mux.HandleFunc("/ui/proxy/{server}/{rest...}", s.handleProxy)
 }
@@ -181,18 +198,8 @@ func (s *Server) HandleCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.authenticate(r)
+	sess, ok := s.authorizePost(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	_ = r.ParseForm()
-	providedCSRF := r.Header.Get("X-CSRF-Token")
-	if providedCSRF == "" {
-		providedCSRF = r.FormValue("csrf_token")
-	}
-	if subtle.ConstantTimeCompare([]byte(providedCSRF), []byte(sess.CSRFToken)) != 1 {
-		http.Error(w, "invalid csrf token", http.StatusForbidden)
 		return
 	}
 	_ = s.store.RevokeUISession(r.Context(), sess.SessionHash)
@@ -220,8 +227,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	setSecurityHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = dashboardTmpl.Execute(w, map[string]string{
+	_ = dashboardTmpl.Execute(w, map[string]any{
 		"CSRFToken": sess.CSRFToken,
+		"Attention": s.attn != nil,
 	})
 }
 
@@ -404,6 +412,7 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
 <body>
 <header>
   <h1>MCP Gateway Console</h1>
+  {{if .Attention}}<a class="btn" href="/ui/attention">あなた待ち</a>{{end}}
   <form method="post" action="/ui/logout">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <button class="btn" type="submit">Sign out</button>

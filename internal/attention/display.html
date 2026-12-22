@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja" data-version="{{.Version}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>あなた待ち</title>
+<style nonce="{{.Nonce}}">
+  :root { color-scheme: dark; font-size: clamp(16px, 2.2vmin + 6px, 40px); }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #0b0d12; color: #e6edf3; font-family: system-ui, -apple-system, sans-serif; line-height: 1.4; }
+  [hidden] { display: none !important; }
+  form { max-width: 22rem; margin: 0 auto; padding: 20vh 1rem 0; display: grid; gap: .8rem; }
+  input, button { font: inherit; padding: .6rem; border-radius: .4rem; border: 1px solid #3a4152; background: #181b23; color: inherit; }
+  input { font-size: 1.6rem; text-align: center; letter-spacing: .1em; text-transform: uppercase; width: 100%; }
+  button { background: #1f6feb; border-color: #1f6feb; }
+  .problem, #stale { color: #fff; background: #a3282a; padding: .4rem .8rem; border-radius: .4rem; margin: 0; }
+  #stale { border-radius: 0; text-align: center; font-weight: 600; }
+  #board { padding: 1rem 1.2rem; display: grid; gap: 1rem; }
+  .top { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; align-items: baseline; }
+  .top b { font-size: 2.2rem; line-height: 1; margin-right: .3rem; }
+  .top .zero { color: #59616d; }
+  #clock { margin-left: auto; font-size: 1.6rem; font-variant-numeric: tabular-nums; color: #9aa4af; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: grid; grid-template-columns: auto 1fr auto; gap: 0 .8rem; align-items: baseline; padding: .5rem 0 .5rem .8rem; border-left: .35rem solid; margin-bottom: .5rem; }
+  li .kind { font-weight: 700; } li .name { color: #e6edf3; font-size: 1.3rem; overflow-wrap: anywhere; min-width: 0; }
+  li .time { color: #9aa4af; white-space: nowrap; } li .text { grid-column: 1 / -1; color: #c3ccd6; overflow-wrap: anywhere; }
+  .blocked { color: #fbb315; } .failed { color: #ff7b72; } .done { color: #53c556; }
+  .running { color: #58a6ff; } .unknown { color: #9aa4af; }
+  #working li { padding-top: .15rem; padding-bottom: .15rem; } #working .name { font-size: 1rem; }
+  h2 { font-size: .85rem; font-weight: 600; color: #9aa4af; margin: 0 0 .4rem; }
+  #empty { color: #59616d; font-size: 1.4rem; }
+</style>
+</head>
+<body>
+{{if .Paired}}
+<p id="stale" role="status" hidden></p>
+<main id="board">
+  <div class="top"><span id="counts"></span><span id="clock"></span></div>
+  <p id="empty" hidden>待っているものはありません</p>
+  <ul id="items"></ul>
+  <p id="more" class="unknown" hidden></p>
+  <section id="work" hidden><h2>動いているもの</h2><ul id="working"></ul></section>
+</main>
+<noscript>この画面には JavaScript が必要です。</noscript>
+<script nonce="{{.Nonce}}">
+// Old tablets end up on walls, so this avoids recent syntax.
+(function () {
+  'use strict';
+  var KINDS = { blocked: '確認待ち', failed: '失敗', done: '完了', running: '作業中', unknown: '連絡なし' };
+  var NEEDS = { decide: '判断', review: '確認', hands: '手作業', info: '情報' };
+  var page = document.documentElement.getAttribute('data-version');
+  var $ = function (id) { return document.getElementById(id); };
+  var state = null, etag = '', offset = 0, okAt = 0, busy = false;
+
+  function now() { return Date.now() + offset; } // the gateway's clock, not the screen's
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function clock(ms) { var d = new Date(ms); return two(d.getHours()) + ':' + two(d.getMinutes()); }
+  function ago(sec) {
+    var m = Math.max(0, Math.floor((now() / 1000 - sec) / 60));
+    return m < 1 ? '1分未満' : m < 60 ? m + '分' : m < 2880 ? Math.floor(m / 60) + '時間' : Math.floor(m / 1440) + '日';
+  }
+  function add(parent, tag, cls, text) {
+    var e = document.createElement(tag);
+    e.className = cls;
+    e.textContent = text;
+    parent.appendChild(e);
+    return e;
+  }
+  function clear(e) { while (e.firstChild) e.removeChild(e.firstChild); return e; }
+  function until(sec) { return sec * 1000 > now() ? '　〜' + clock(sec * 1000) : ''; }
+
+  function draw() {
+    $('clock').textContent = clock(now());
+    var late = okAt && Date.now() - okAt > 45000;
+    $('stale').hidden = !late && okAt !== 0;
+    $('stale').textContent = okAt ? '更新できていません（' + clock(okAt + offset) + ' 時点の内容）' : '接続しています…';
+    if (!state) return;
+    var counts = clear($('counts')), items = clear($('items')), working = clear($('working')), total = 0;
+    ['blocked', 'failed', 'done'].forEach(function (k) {
+      var n = state.counts[k] || 0, s = add(counts, 'span', n ? k : 'zero', '');
+      add(s, 'b', '', n);
+      s.appendChild(document.createTextNode(KINDS[k] + '　'));
+      total += n;
+    });
+    state.items.forEach(function (it) {
+      var li = add(items, 'li', it.kind, '');
+      add(li, 'span', 'kind', KINDS[it.kind] + (it.needs ? '・' + NEEDS[it.needs] : ''));
+      add(li, 'span', 'name', it.label);
+      add(li, 'span', 'time', ago(it.waiting_since) + until(it.expected_at || 0));
+      if (it.text) add(li, 'span', 'text', it.text);
+    });
+    state.working.forEach(function (w) {
+      var li = add(working, 'li', w.state, '');
+      add(li, 'span', 'kind', KINDS[w.state]);
+      add(li, 'span', 'name', w.label);
+      add(li, 'span', 'time', ago(w.since) + until(w.expected_at || 0));
+    });
+    $('work').hidden = !state.working.length;
+    $('empty').hidden = total > 0;
+    $('more').hidden = total <= state.items.length;
+    $('more').textContent = 'ほか ' + (total - state.items.length) + ' 件';
+    document.title = (total ? '(' + total + ') ' : '') + 'あなた待ち';
+  }
+
+  function poll() {
+    if (busy) return;
+    busy = true;
+    var abort = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (abort) abort.abort(); busy = false; }, 10000);
+    fetch('/display/api/state', { cache: 'no-store', credentials: 'same-origin', signal: abort ? abort.signal : undefined,
+      headers: etag ? { 'If-None-Match': etag } : {} }).then(function (res) {
+      if (res.status === 401 || (res.ok && res.headers.get('X-Page-Version') !== page)) { location.reload(); return null; }
+      if (res.status !== 304 && !res.ok) throw new Error(res.status);
+      var served = Date.parse(res.headers.get('Date'));
+      if (served && Math.abs(served - Date.now()) > 5000) offset = served - Date.now(); else offset = 0;
+      if (res.status === 304) return state;
+      etag = res.headers.get('ETag') || '';
+      return res.json();
+    }).then(function (s) {
+      if (s) { state = s; okAt = Date.now(); }
+    }).catch(function () {}).then(function () { clearTimeout(timer); busy = false; draw(); });
+  }
+
+  // Keeps the screen on where the browser allows it; a kiosk setting does the same elsewhere.
+  function awake() {
+    if (navigator.wakeLock && !document.hidden) navigator.wakeLock.request('screen').catch(function () {});
+  }
+  poll();
+  awake();
+  setInterval(poll, 15000);
+  setInterval(draw, 5000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { poll(); awake(); } });
+})();
+</script>
+{{else}}
+<form method="post" action="/display/pair">
+  <label for="code">接続コード</label>
+  {{with .Error}}<p class="problem" role="alert">{{.}}</p>{{end}}
+  <input id="code" name="code" required autofocus maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">
+  <button>この画面をつなぐ</button>
+  <small>コードは gateway の「機器」の画面で作れます。</small>
+</form>
+{{end}}
+</body>
+</html>

@@ -1,3 +1,5 @@
+use crate::attention::HookConfig;
+use crate::hook::door_file;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -118,6 +120,7 @@ pub struct AgentConfig {
     pub conf_dir: PathBuf,
     pub reconcile_interval_secs: u64,
     pub heartbeat_interval_secs: u64,
+    pub hook: Option<HookConfig>,
 }
 
 impl AgentConfig {
@@ -142,6 +145,13 @@ impl AgentConfig {
                 .unwrap_or_else(|_| "/etc/mcp-node-agent/conf.d".to_string()),
         );
         let internal_token = std::env::var("GW_INTERNAL_TOKEN").unwrap_or_default();
+        let env = |key: &str| std::env::var(key).unwrap_or_default();
+        let hook = HookConfig::parse(
+            &env("NODE_NAME"),
+            &env("NODE_HOOK_ADDR"),
+            &env("NODE_CLIENTS_DIR"),
+            door_file(),
+        )?;
 
         Ok(Self {
             gateway_url,
@@ -151,6 +161,7 @@ impl AgentConfig {
             conf_dir,
             reconcile_interval_secs: 2,
             heartbeat_interval_secs: 10,
+            hook,
         })
     }
 }

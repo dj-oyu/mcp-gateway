@@ -11,6 +11,9 @@
 | [01-oauth21.md](./01-oauth21.md) | [`oauth21.qnt`](../../spec/quint/oauth21.qnt) | Google OIDC 検証、OAuth 2.1（PKCE S256 / DCR / Refresh Token Rotation＋再利用検知）、SQLite 永続化 |
 | [02-discovery-and-vfs.md](./02-discovery-and-vfs.md) | [`registry.qnt`](../../spec/quint/registry.qnt) | Tailnet 限定動的登録 API (`:9090`)、Heartbeat/TTL、非同期カタログ取得、Unix VFS `/mcp` と `mcp_exec` 単一ツール |
 | [03-concurrency-and-jobs.md](./03-concurrency-and-jobs.md) | [`dispatcher.qnt`](../../spec/quint/dispatcher.qnt) | 並列レーン分離、`Mcp-Session-Id`＋`jsonrpc.id` 相関管理、`KeyedMutex`、非同期ジョブ・Long Polling・キャンセル |
+| [04-node-agent.md](./04-node-agent.md) | [`node_agent.qnt`](../../spec/quint/node_agent.qnt) | ホスト常駐エージェント、`conf.d` ホットリロード、stdio→HTTP 変換、Heartbeat 代行 |
+| [05-webui-and-proxy.md](./05-webui-and-proxy.md) | [`webui.qnt`](../../spec/quint/webui.qnt) | Web コンソール、Google OIDC セッション、バックエンド UI のリバースプロキシ |
+| [06-attention.md](./06-attention.md)（実装中） | [`attention.qnt`](../../spec/quint/attention.qnt) | 人間待ちの集約、優先度つき一覧と工程表、ntfy.sh・サイネージへの配達 |
 
 ## 2. ネットワーク境界とリスナー分離
 
@@ -66,8 +69,13 @@ mcp-gateway/
 | `GW_GOOGLE_CLIENT_SECRET` | ✓ | — | Google OIDC クライアントシークレット |
 | `GW_ALLOWED_GOOGLE_SUB` | ✓ | — | 許可する単一 Google アカウントの `sub` 値 |
 | `GW_INTERNAL_TOKEN` | | `""` | Internal API 用の任意 Bearer トークン（設定時は検証必須） |
+| `GW_INTERNAL_URL` / `GW_SETUP_DIR` | | `GW_INTERNAL_ADDR` から / `/usr/local/share/mcp-gateway/setup` | 機器への導入画面で使う（[06](./06-attention.md) §5.5） |
 | `GW_PROBE_TIMEOUT_SEC` | | `5` | バックエンドへの `initialize` / `tools/list` タイムアウト秒 |
 | `GW_JOB_RETENTION_SEC` | | `3600` | 完了済み非同期ジョブの保持期間（秒） |
+| `GW_ATTENTION_RETENTION_DAYS` | | `90` | 通知履歴の保持日数（[06](./06-attention.md)） |
+| `GW_NTFY_URL` / `GW_NTFY_TOPIC_URGENT` / `GW_NTFY_TOPIC_NORMAL` / `GW_NTFY_TOKEN` | | `https://ntfy.sh` / 空 / 空 / 空 | スマホ通知の配達先。トピックは両方設定か両方省略（[06](./06-attention.md)） |
+| `GW_ATTENTION_PUSH_AFTER_SEC` | | `60` | 未解決の待ちをスマホへ送るまでの猶予（秒） |
+| `GW_ATTENTION_STALE_SEC` | | `7200` | 連絡のない作業を「不明」と表示するまでの時間（秒） |
 
 ## 6. SQLite スキーマ（WAL モード）
 

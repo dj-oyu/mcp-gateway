@@ -67,6 +67,14 @@ func SubjectFromContext(ctx context.Context) string {
 	return v
 }
 
+type clientIDCtxKey struct{}
+
+// ClientIDFromContext returns the OAuth client that RequireBearer authenticated.
+func ClientIDFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(clientIDCtxKey{}).(string)
+	return v
+}
+
 func NewServer(cfg Config) *Server {
 	clock := cfg.Clock
 	if clock == nil {
@@ -112,6 +120,7 @@ func (s *Server) RequireBearer(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), subjectCtxKey{}, at.Subject)
+		ctx = context.WithValue(ctx, clientIDCtxKey{}, at.ClientID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
