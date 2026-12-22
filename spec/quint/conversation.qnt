@@ -318,8 +318,9 @@ module conversation {
   }
 
   // `enabled` and `turn` are already implied by the rest; they stay as a second line of defence.
-  // 12. ... then Enter, after looking again. tmux does the look and the key press as one command.
-  action pressEnter(n: NodeId, j: Job): bool = {
+  // 12. ... then the key that sends, after looking again. It is not Enter: where a permission is
+  // asked, and in a shell, it means nothing.
+  action pressSend(n: NodeId, j: Job): bool = {
     val c = s.convs.get(j.conv)
     all {
       j.pasted,
@@ -332,6 +333,14 @@ module conversation {
         setNode(record(s, n, j), n, jobDone(s.nodes.get(n), j, "submitted")),
         j.conv, { state: "active", turn: c.turn + 1, box: [] }),
     }
+  }
+
+  // The app was faster than the key. Nothing comes of it, and nobody can tell from outside.
+  action pressInVain(n: NodeId, j: Job): bool = all {
+    j.pasted,
+    s.nodes.get(n).enabled,
+    s.convs.get(j.conv).state != "idle",
+    s' = setNode(s, n, jobDone(s.nodes.get(n), j, "unknown")),
   }
 
   // 13. Any reason not to go on. Pasted text stays where it is, and the sender is told so.
@@ -380,7 +389,7 @@ module conversation {
   action onJob(n: NodeId): bool = all {
     s.nodes.get(n).inbox != Set(),
     nondet j = oneOf(s.nodes.get(n).inbox)
-    any { submitApi(n, j), paste(n, j), pressEnter(n, j), refuse(n, j) },
+    any { submitApi(n, j), paste(n, j), pressSend(n, j), pressInVain(n, j), refuse(n, j) },
   }
 
   action onMessage(n: NodeId): bool = all {
@@ -589,7 +598,7 @@ module conversation {
       .then(send(1, 1, CC, 1, 0))
       .then(handOut(P, 1, true))
       .then(paste(P, job(1, CC, 0)))
-      .then(pressEnter(P, pasted(1, CC, 0)))
+      .then(pressSend(P, pasted(1, CC, 0)))
       .then(report(P, 1))
       .expect(s.msgs.get(1).state == "submitted" and allInvariants)
 
@@ -601,7 +610,7 @@ module conversation {
   run codeWorksOnceTest =
     ready.then(makeCode).then(enrollWithCode(2)).then(enrollWithCode(3)).fail()
 
-  run dialogBetweenPasteAndEnterTest =
+  run dialogBetweenPasteAndKeyTest =
     ready
       .then(usePasskey(1, 1))
       .then(send(1, 1, CC, 1, 0))
@@ -609,8 +618,19 @@ module conversation {
       .then(paste(P, job(1, CC, 0)))
       // The human at the terminal was faster, and the app now asks for permission.
       .then(convIs(CC, { state: "blocked", turn: 1, box: [] }))
-      .then(pressEnter(P, pasted(1, CC, 0)))
+      .then(pressSend(P, pasted(1, CC, 0)))
       .fail()
+
+  run keyOnDialogDoesNothingTest =
+    ready
+      .then(usePasskey(1, 1))
+      .then(send(1, 1, CC, 1, 0))
+      .then(handOut(P, 1, true))
+      .then(paste(P, job(1, CC, 0)))
+      .then(convIs(CC, { state: "blocked", turn: 1, box: [] }))
+      .then(pressInVain(P, pasted(1, CC, 0)))
+      .then(report(P, 1))
+      .expect(s.msgs.get(1).state == "unknown" and s.subs == [] and allInvariants)
 
   run draftIsNeverSentAlongTest =
     ready

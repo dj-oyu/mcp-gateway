@@ -1080,16 +1080,16 @@ async function conversation(node, client, id) {
     ? '実行の許可を待っています。その機器の画面で答えてください。ここからは、作業を止めることだけできます。'
     : 'あなたの答えを待っています。その機器の画面で答えてください。' });
   const closed = el('p', { className: 'soft notice', hidden: true, });
-  // Nothing can be sent to Claude from here, but its own page can.
+  // Claude can be answered from here only while it rests in tmux. Its own page always can.
   const elsewhere = el('p', { className: 'notice', hidden: true });
   const pointTo = (c) => {
-    elsewhere.hidden = !app.elsewhere || c.state === 'closed';
     const url = /^https:\/\/claude\.ai\/code\/session_[A-Za-z0-9]+$/.test(c.url) ? c.url : '';
+    elsewhere.hidden = !app.elsewhere || c.state === 'closed' || c.can_reply && !url;
     if (elsewhere.dataset.url === url) return;
     elsewhere.dataset.url = url;
     elsewhere.replaceChildren(url
       ? el('a', { className: 'button', href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Claude の画面で返信する' })
-      : el('span', { className: 'soft', textContent: '返信するには、その機器の Claude でこの会話の Remote Control をオンにしてください（/remote-control）。' }));
+      : el('span', { className: 'soft', textContent: 'ここから返信できるのは、Linux の tmux の中で開かれ、入力待ちになっている会話です。ほかは、その機器の Claude で Remote Control をオンにしてください（/remote-control）。' }));
   };
   let items = [], next = null, drawn = false, grown = false, state = '', called = null;
   const name = (c) => bar(c.name || '（名前なし）', badge(c),

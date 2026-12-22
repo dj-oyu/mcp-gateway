@@ -188,3 +188,49 @@ fn models_and_sub_agents_are_named() {
     let own = row("a", "assistant", json!({"message": {"model": "<synthetic>", "content": [{"type": "text", "text": "x"}]}}));
     assert_eq!(entries(own.as_bytes(), 0, true)[0].entry.model, "");
 }
+
+#[test]
+fn a_pasted_text_is_shown_without_its_marks() {
+    assert_eq!(said("\n\n<pasted_content id=\"5469\">\none\n<b>\n</pasted_content id=\"5469\">\n"), ("user", "one\n<b>".to_string()));
+}
+
+#[test]
+fn replies_go_only_to_what_the_sender_saw() {
+    let mut h = Home::new(&asked("a", "x"));
+    let mut say = |more: Value, turn: &str, model: &str| {
+        h.session(more);
+        let r = h.0.reply(&Seen { conversation: ID, turn, busy: false }, "y", &Pick { model, effort: "" }, &|| panic!("not that far"));
+        match r { Err(Problem::Refused(w)) => w, r => panic!("{r:?}") }
+    };
+    let turn = "a";
+    assert!(say(json!({}), "other", "").contains("先に進んで"));
+    assert!(say(json!({}), turn, "opus").contains("モデル"));
+    let w = say(json!({"status": "busy"}), turn, ""); assert!(w.contains("作業中"), "{w}");
+    assert!(say(json!({"status": "waiting"}), turn, "").contains("確認待ち"));
+    assert!(say(json!({}), turn, "").contains("tmux"));
+}
+
+#[test]
+fn a_turn_begins_with_the_words_of_the_user() {
+    let call = |id: &str| does(id, json!([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "x"}}]));
+    let news = |id: &str| row(id, "user", json!({"origin": {"kind": "task-notification"}, "message": {"content": "<summary>済んだ</summary>"}}));
+    let says = |id: &str| does(id, json!([{"type": "text", "text": "ok"}]));
+    let raw = says("z") + &asked("a", "x") + &call("b") + &news("c") + &result("d", "t1", "ok", false) + &says("e") + &news("f") + &says("g") + &asked("h", "y");
+    let turns: Vec<String> = entries(raw.as_bytes(), 0, true).into_iter().map(|r| r.entry.turn).collect();
+    assert_eq!(turns, ["all", "a", "a", "a", "a", "f", "f", "h"]);
+}
+
+#[test]
+fn the_turn_is_known_however_long_it_is() {
+    let long = "x".repeat(4000);
+    let mut raw = asked("start", "x");
+    for i in 0..300 {
+        raw += &does(&format!("n{i}"), json!([{"type": "text", "text": long}]));
+    }
+    assert!(raw.len() as u64 > CHUNK);
+    let mut h = Home::new(&raw);
+    let p = h.0.history(ID, None, None).unwrap();
+    assert_eq!(p.items.last().unwrap().turn, "start");
+    let since = p.items.last().unwrap().id.clone();
+    assert_eq!(h.0.history(ID, None, Some(&since)).unwrap().items[0].turn, "start");
+}

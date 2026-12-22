@@ -12,6 +12,7 @@ mod merged;
 mod stdio;
 mod rollout;
 mod talk;
+mod terminal;
 mod talk_link;
 mod ws;
 

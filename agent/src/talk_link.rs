@@ -255,6 +255,14 @@ impl Apps {
                 json(serde_json::to_value(page))
             }
             ("claude", "history") => json(serde_json::to_value(self.claude.history(id, cursor, since)?)),
+            ("claude", "models") => Ok(Reply::Json(json!([]))), // it stays as it is
+            ("claude", "send") => {
+                let seen = Seen { conversation: id, turn: &ask.turn, busy: ask.busy };
+                let go = || last_word(enabled(), received.elapsed(), &link_file().with_file_name("talk-sent.txt"), &ask.id);
+                let sent = self.claude.reply(&seen, &ask.text, &pick, &go)?;
+                tell(id, "Web からの返信", "離れた端末から、Claude Code の会話に文章を送りました");
+                json(serde_json::to_value(sent))
+            }
             ("claude", "question") => Ok(Reply::Json(Value::Null)),
             _ => Err(Problem::Refused("この機器の node agent では対応していません".to_string())),
         }

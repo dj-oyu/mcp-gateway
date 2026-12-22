@@ -1,12 +1,14 @@
 //! Claude Code (docs/spec/07-conversation.md §5.5). Its records are only read. There is no official way
-//! to say something in an open conversation as the user, so replies are written in Claude's own page.
+//! to say something in an open conversation as the user, so replies are written in Claude's own page,
+//! or, where it runs in tmux, into its input (`terminal`).
 //! The form of the records is internal to Claude Code: whatever is unknown is left out.
 
 use crate::antigravity::millis;
-use crate::codex::plain;
+use crate::codex::{Seen, plain};
 use crate::hook::home_dir;
 use crate::merged::Work;
-use crate::talk::{Conversation, Entry, Page, Problem, shorten};
+use crate::talk::{Conversation, Entry, Page, Pick, Problem, Sent, shorten};
+use crate::terminal;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
@@ -23,6 +25,10 @@ const CHUNK: u64 = 512 << 10;
 const MOST: u64 = 32 << 20;
 /// The name and the folder are written again and again.
 const TAIL: u64 = 128 << 10;
+/// Only Linux has it, and only there tmux is used.
+const PROC: &str = "/proc";
+/// Its beginning was not read.
+const SOME_TURN: &str = "all";
 
 pub struct Claude {
     dir: PathBuf,
@@ -96,12 +102,13 @@ impl Claude {
             name,
             folder,
             state,
-            can_reply: false,
+            // At work it would be interrupted, or hear it at some other moment than the sender thinks.
+            can_reply: state == "idle" && session.is_some_and(|s| terminal::pane(s, Path::new(PROC)).is_some()),
             can_queue: false,
             takes_images: false,
             question: false,
             url: remote.map(|s| format!("https://claude.ai/code/{s}")).unwrap_or_default(),
-            model: String::new(), // nothing is sent from here
+            model: String::new(), // it stays as it is
             effort: String::new(),
             merged: Vec::new(),
             work: Work::Record(r.path.clone()),
@@ -148,6 +155,8 @@ impl Claude {
                 None if since.is_some() && !rows && size < MOST / 4 => None,
                 None => first_of_page(&all, rows),
             };
+            // A reply says which turn it answers, so that one must be known.
+            let begin = begin.filter(|_| cursor.is_some() || all.last().is_none_or(|r| r.entry.turn != SOME_TURN));
             let Some(begin) = begin.or_else(|| (rows || size >= MOST).then(|| all.len().saturating_sub(ENTRIES))) else {
                 size *= 4;
                 continue;
@@ -162,6 +171,35 @@ impl Claude {
             let items = all.into_iter().skip(begin).map(|r| r.entry).collect();
             return Ok(Page { items, next, conversation, waiting: Vec::new(), record: None });
         }
+    }
+}
+
+impl Claude {
+    /// Writes into the input of the program that has the conversation open in tmux.
+    pub fn reply(&mut self, seen: &Seen, text: &str, pick: &Pick, go: &dyn Fn() -> Result<(), Problem>) -> Result<Sent, Problem> {
+        let refused = |why: &str| Problem::Refused(why.to_string());
+        if !pick.model.is_empty() || !pick.effort.is_empty() {
+            return Err(refused("Claude Code の会話では、ここからモデルを変えられません"));
+        }
+        let p = self.history(seen.conversation, None, None)?;
+        if p.items.last().is_none_or(|e| e.turn != seen.turn) {
+            return Err(refused("会話が先に進んでいます。続きを読んでから送り直してください"));
+        }
+        match p.conversation.map_or("closed", |c| c.state) {
+            "idle" if !seen.busy => {}
+            "blocked" => return Err(refused("確認待ちになっています。その機器の画面で答えてください")),
+            "active" => return Err(refused("作業中の Claude Code には送れません。終わってから送り直してください")),
+            "idle" => return Err(refused("作業が終わっていました。結果を読んでから送り直してください")),
+            _ => return Err(refused("その機器で開かれていない会話です")),
+        }
+        if !terminal::keys_are_known(&self.dir.join("keybindings.json")) {
+            return Err(refused("その機器の Claude Code でキーの割り当てが変えられているため、安全に送れません"));
+        }
+        let now = || open_sessions(&self.dir).remove(seen.conversation).filter(|s| s["status"] == "idle").and_then(|s| terminal::pane(&s, Path::new(PROC)));
+        let pane = now().ok_or_else(|| refused("tmux の中で開かれている Claude Code が見つかりません"))?;
+        let path = self.records()?.into_iter().find(|r| r.id == seen.conversation).map(|r| (r.path, r.size)).ok_or_else(|| refused("この会話はありません"))?;
+        let grown = || std::fs::metadata(&path.0).is_ok_and(|m| m.len() > path.1);
+        terminal::say(&pane, &pane, text, &|| now().as_ref() == Some(&pane), &grown, go)
     }
 }
 
@@ -263,7 +301,10 @@ fn said(text: &str) -> (&'static str, String) {
     if let Some((command, _)) = within(text, "bash-input") {
         return ("user", format!("! {}", command.trim()));
     }
-    let text = text.trim();
+    // A long text that was pasted has a line of the program before and after it.
+    let mark = |l: &&str| (l.starts_with("<pasted_content id=\"") || l.starts_with("</pasted_content id=\"")) && l.ends_with("\">");
+    let bare = text.lines().filter(|l| !mark(l)).collect::<Vec<_>>().join("\n");
+    let text = bare.trim();
     if text.starts_with("[Request interrupted by user") {
         return ("notice", "中断された".to_string());
     }
@@ -329,6 +370,7 @@ fn entries(raw: &[u8], start: u64, newest: bool) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
     let mut open: HashMap<String, usize> = HashMap::new(); // calls without a result
     let mut at = start;
+    let mut turn = SOME_TURN.to_string();
     for line in raw.split_inclusive(|b| *b == b'\n') {
         let here = at;
         at += line.len() as u64;
@@ -429,6 +471,10 @@ fn entries(raw: &[u8], start: u64, newest: bool) -> Vec<Row> {
             }
         }
         let Some(id) = v["uuid"].as_str() else { continue };
+        // News from the background begins one too, unless it comes while the work goes on.
+        if spoke || open.is_empty() && new.iter().any(|(e, _)| e.kind == "notice") {
+            turn = id.to_string();
+        }
         for (n, (mut e, call)) in new.into_iter().enumerate() {
             if e.kind == "assistant" {
                 let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
@@ -437,7 +483,7 @@ fn entries(raw: &[u8], start: u64, newest: bool) -> Vec<Row> {
                     e.model.clear(); // written by the program itself
                 }
             }
-            (e.id, e.turn, e.at) = (format!("{id}-{n}"), "all".to_string(), v["timestamp"].as_str().and_then(millis));
+            (e.id, e.turn, e.at) = (format!("{id}-{n}"), turn.clone(), v["timestamp"].as_str().and_then(millis));
             let (text, cut) = shorten(&e.text, MAX_TEXT);
             let (detail, cut_too) = shorten(&e.detail, MAX_DETAIL);
             (e.text, e.detail, e.cut) = (text, detail, cut || cut_too);
