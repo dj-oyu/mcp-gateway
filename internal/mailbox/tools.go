@@ -79,7 +79,7 @@ var Tools = []Tool{
 	},
 	{
 		Name:        "show",
-		Description: "Show a letter you sent or received, with its state and reply. Without `id`, list the latest ones without their bodies, and the agents you can write to.",
+		Description: "Show a letter you sent or received, with its state and reply. Without `id`, list the latest ones without their bodies, and the agents you can write to. If you could not subscribe to the events, `subscribe` says whether that waits for the user.",
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}}}`),
 	},
 }
@@ -253,6 +253,8 @@ type letterAnswer struct {
 	Notice string      `json:"notice,omitempty"`
 	Letter *letterView `json:"letter"`
 	Status string      `json:"status,omitempty"`
+	// Clients may hide why events/subscribe was refused. Here the agent can read it.
+	Subscribe string `json:"subscribe,omitempty"`
 }
 
 func answerLetter(agent string, l store.MailboxLetter) letterAnswer {
@@ -421,7 +423,7 @@ func (s *Service) takeNext(ctx context.Context, agent string) (letterAnswer, boo
 	}
 	s.reportAbandoned(ctx, abandoned)
 	if !found {
-		return letterAnswer{Status: "新着はありません"}, false, nil
+		return letterAnswer{Status: "新着はありません", Subscribe: s.asksOwner(ctx, agent)}, false, nil
 	}
 	s.clearBoardIfRead(ctx, agent)
 	return answerLetter(agent, l), true, nil
@@ -585,10 +587,11 @@ func (s *Service) show(ctx context.Context, agent string, raw json.RawMessage) (
 		return nil, err
 	}
 	out := struct {
-		Notice  string       `json:"notice"`
-		Agents  []agentView  `json:"agents"` // whom this agent can ask
-		Letters []letterView `json:"letters"`
-	}{contentNotice, s.agentsFor(agent), []letterView{}}
+		Notice    string       `json:"notice"`
+		Agents    []agentView  `json:"agents"` // whom this agent can ask
+		Letters   []letterView `json:"letters"`
+		Subscribe string       `json:"subscribe,omitempty"`
+	}{contentNotice, s.agentsFor(agent), []letterView{}, s.asksOwner(ctx, agent)}
 	for _, l := range letters {
 		out.Letters = append(out.Letters, viewLetter(l, false))
 	}

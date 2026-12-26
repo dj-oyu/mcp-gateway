@@ -371,7 +371,7 @@ func (s *Service) Subscribe(ctx context.Context, c Caller, p EventParams) (map[s
 		if asked {
 			s.board.hostAsked(ctx, c.Agent, host, now)
 		}
-		return nil, forbidden("The owner has to allow this callback host on the mailbox screen first. Tell the user, then subscribe again.", "callback_not_allowed")
+		return nil, forbidden("The user has to allow this callback host first, on the mailbox screen of the gateway. Tell the user, then subscribe again.", "callback_not_allowed")
 	}
 
 	s.subscribing.Lock()
@@ -499,6 +499,21 @@ func (s *Service) Unsubscribe(ctx context.Context, c Caller, p EventParams) *Eve
 
 func (s *Service) CallbackHosts(ctx context.Context) ([]store.MailboxCallbackHost, error) {
 	return s.store.ListMailboxCallbackHosts(ctx)
+}
+
+// asksOwner tells an agent that its subscription waits for the human, or is empty.
+func (s *Service) asksOwner(ctx context.Context, agent string) string {
+	hosts, err := s.store.ListMailboxCallbackHosts(ctx)
+	if err != nil {
+		log.Printf("mailbox: read callback hosts: %v", err)
+		return ""
+	}
+	for _, h := range hosts {
+		if h.Agent == agent && !h.Allowed {
+			return "新着の知らせの購読は、利用者の許可を待っています。利用者に、gateway の受信箱の「相手と設定」で " + h.Host + " を許可するよう伝え、許可された後でもう一度購読してください"
+		}
+	}
+	return ""
 }
 
 // SetCallbackHost allows a host that an agent asked for, or takes it away with its subscriptions.

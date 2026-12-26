@@ -40,7 +40,7 @@ func write(t *testing.T, box *mailbox.Service, from, tool string, args map[strin
 func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 	f, box := newMailboxUI(t)
 	id := write(t, box, "muse", "send", map[string]any{"subject": "PRIVATE", "body": "PRIVATE"})
-	for _, path := range []string{"/ui/mailbox", "/ui/mailbox/letters/" + id} {
+	for _, path := range []string{"/ui/mailbox", "/ui/mailbox/agents", "/ui/mailbox/letters/" + id} {
 		rec := f.do("GET", path, nil, false)
 		if rec.Code != http.StatusFound || strings.Contains(rec.Body.String(), "PRIVATE") {
 			t.Fatalf("%s = %d", path, rec.Code)
@@ -82,7 +82,7 @@ func TestDashboard_LinksToTheMailboxOnlyWhenItRuns(t *testing.T) {
 func TestMailboxUI_KeyIsShownOnce(t *testing.T) {
 	f, box := newMailboxUI(t)
 	keyRe := regexp.MustCompile(`mga_[0-9a-f]{64}`)
-	if !strings.Contains(f.get("/ui/mailbox"), "鍵も接続もないため") {
+	if !strings.Contains(f.get("/ui/mailbox/agents"), "まだつながっていません") {
 		t.Fatal("an agent without a key must be shown as such")
 	}
 	rec := f.post("/ui/mailbox/keys", url.Values{"agent": {"muse"}})
@@ -90,7 +90,10 @@ func TestMailboxUI_KeyIsShownOnce(t *testing.T) {
 	if rec.Code != http.StatusOK || key == "" || rec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rec.Body.String(), "https://gw.example.test/agents/mcp") {
 		t.Fatalf("issue = %d\n%s", rec.Code, rec.Body)
 	}
-	page := f.get("/ui/mailbox")
+	if !strings.Contains(rec.Body.String(), `data-src="/ui/mailbox/agents"`) {
+		t.Fatal("the answer to a form must say where its live parts come from")
+	}
+	page := f.get("/ui/mailbox/agents")
 	if keyRe.MatchString(page) || strings.Contains(page, hashToken(key)) {
 		t.Fatal("the key must be shown once")
 	}
@@ -122,20 +125,20 @@ func TestMailboxUI_Letters(t *testing.T) {
 	}
 	id := write(t, box, "claude", "send", map[string]any{"to": "muse", "subject": evil, "body": evil})
 	letter := "/ui/mailbox/letters/" + id
-	inOrder(t, f.get("/ui/mailbox"), "待ち", "claude → muse", "依頼", `href="`+letter+`"`)
+	inOrder(t, f.get("/ui/mailbox"), `href="`+letter+`"`, "claude → muse", "muse の受け取り待ち", "<b>claude</b>", "依頼")
 	if !strings.Contains(f.get(letter), `action="`+letter+`/cancel"`) {
 		t.Fatal("an open letter can be cancelled")
 	}
 	write(t, box, "muse", "wait", nil)
 	write(t, box, "muse", "reply", map[string]any{"id": id, "body": evil, "outcome": "needs_human"})
-	inOrder(t, f.get(letter), "答え待ち", "claude → muse", "/cancel", "muse の質問")
+	inOrder(t, f.get(letter), "<b>claude</b>", "依頼", "<b>muse</b>", "質問", "claude の答え待ち", "/cancel")
 	write(t, box, "claude", "reply", map[string]any{"id": id, "body": evil})
 	write(t, box, "muse", "wait", nil)
 	write(t, box, "muse", "reply", map[string]any{"id": id, "body": evil, "outcome": "failed"})
-	inOrder(t, f.get(letter), "返事あり", "claude → muse", "muse の質問", "claude の質問への答え", "muse の返事", "試したが失敗した", "まだ読んでいません")
+	inOrder(t, f.get(letter), "<b>claude</b>", "依頼", "<b>muse</b>", "質問", "<b>claude</b>", "質問への答え", "<b>muse</b>", "試したが失敗した", "まだ読んでいません")
 	for _, path := range []string{"/ui/mailbox", letter} {
 		body := f.get(path)
-		if strings.Contains(body, "<script>") || strings.Contains(body, "<img") || !strings.Contains(body, "alert(1)") || strings.Contains(body, " style=") {
+		if strings.Contains(body, "<script>alert") || strings.Contains(body, "<img") || !strings.Contains(body, "alert(1)") || strings.Contains(body, " style=") {
 			t.Fatalf("%s:\n%s", path, body)
 		}
 	}
@@ -150,7 +153,7 @@ func TestMailboxUI_Letters(t *testing.T) {
 	}
 
 	id = write(t, box, "claude", "send", map[string]any{"to": "muse", "subject": "s", "body": "b"})
-	if rec := f.post("/ui/mailbox/letters/"+id+"/cancel", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/ui/mailbox" {
+	if rec := f.post("/ui/mailbox/letters/"+id+"/cancel", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/ui/mailbox/letters/"+id {
 		t.Fatalf("cancel = %d", rec.Code)
 	}
 	if !strings.Contains(f.get("/ui/mailbox"), "取り消し") {
@@ -180,17 +183,22 @@ func TestMailboxUI_StopBlocksBothSides(t *testing.T) {
 func TestMailboxUI_HostsAndWakes(t *testing.T) {
 	f, box := newMailboxUI(t)
 	ctx := context.Background()
-	if strings.Contains(f.get("/ui/mailbox"), "新着の知らせ") {
+	if strings.Contains(f.get("/ui/mailbox"), "確認する") || strings.Contains(f.get("/ui/mailbox/agents"), "許可する") {
 		t.Fatal("nothing to show yet")
 	}
 	if _, _, err := f.st.AskMailboxCallbackHost(ctx, "muse", "hooks.example.com", f.now); err != nil {
 		t.Fatal(err)
 	}
 	host := url.Values{"agent": {"muse"}, "host": {"hooks.example.com"}}
-	inOrder(t, f.get("/ui/mailbox"), "hooks.example.com", "許可を求めています", "許可する", "断る")
+	inOrder(t, f.get("/ui/mailbox"), "送り先を許可するか", `href="/ui/mailbox/agents"`)
+	inOrder(t, f.get("/ui/mailbox/agents"), "<b>muse</b>", "hooks.example.com", "許可を求めています", "許可する", "断る")
 	if rec := f.post("/ui/mailbox/hosts/allow", host); rec.Code != http.StatusSeeOther {
 		t.Fatal(rec.Code)
 	}
+	if strings.Contains(f.get("/ui/mailbox"), "確認する") {
+		t.Fatal("an answered request still asks")
+	}
+	inOrder(t, f.get("/ui/mailbox/agents"), "hooks.example.com", "購読はまだありません")
 	if err := f.st.PutMailboxSubscription(ctx, store.MailboxSubscription{
 		ID: "sub_1", Principal: "key:1", Agent: "muse", Name: "letter.received", URL: "https://hooks.example.com/x?token=PRIVATE", Secret: "whsec_PRIVATE",
 		CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour), FailedAt: f.now, LastError: "timeout",
@@ -200,8 +208,8 @@ func TestMailboxUI_HostsAndWakes(t *testing.T) {
 	if _, err := f.st.AddMailboxWake(ctx, store.MailboxWake{Agent: "muse", Via: "events", Cursor: 1, LetterID: "ltr_1", At: f.now, Outcome: "http_5xx"}); err != nil {
 		t.Fatal(err)
 	}
-	page := f.get("/ui/mailbox")
-	inOrder(t, page, "hooks.example.com", "許可しています", "新しい手紙", "時間切れ", "許可を取り消す", "最近の知らせ", "MCP Events", "相手側の誤り")
+	page := f.get("/ui/mailbox/agents")
+	inOrder(t, page, "hooks.example.com", "新しい手紙", "時間切れ", "への知らせを止める", "最近送った知らせ", "MCP Events", "相手側の誤り")
 	if strings.Contains(page, "PRIVATE") {
 		t.Fatal("the address or the secret is on the screen")
 	}
@@ -230,7 +238,7 @@ func TestMailboxUI_StartURL(t *testing.T) {
 		}
 		return mailbox.Peer{}
 	}
-	inOrder(t, f.get("/ui/mailbox"), "Webhook で起こすエージェント", `value="grok-bot"`, `type="password"`, "登録する")
+	inOrder(t, f.get("/ui/mailbox/agents"), "Webhook で起こす相手を登録", `value="grok-bot"`, `type="password"`, "登録する")
 
 	const address, token = "https://hooks.example.com/start/PRIVATE", "PRIVATE-token"
 	for name, bad := range map[string]url.Values{
@@ -252,8 +260,8 @@ func TestMailboxUI_StartURL(t *testing.T) {
 	if p := delivery("grok-bot"); p.Delivery != mailbox.DeliveryPost || p.WakeURL != address || p.WakeKey != token || p.WakePerDay == 0 {
 		t.Fatal("the agent is not registered as entered")
 	}
-	page := f.get("/ui/mailbox")
-	inOrder(t, page, "<b>grok-bot</b>", "起動用の URL に知らせます", "hooks.example.com", "削除")
+	page := f.get("/ui/mailbox/agents")
+	inOrder(t, page, "<h2>grok-bot</h2>", "Webhook", "hooks.example.com", "相手ごと削除")
 	if strings.Contains(page, "PRIVATE") {
 		t.Fatal("the URL or the token is on the screen")
 	}
@@ -288,4 +296,37 @@ func TestMailboxUI_StartURL(t *testing.T) {
 	if rec := f.post("/ui/mailbox/starts/remove", url.Values{"agent": {"grok-bot"}}); rec.Code != http.StatusNotFound {
 		t.Fatal(rec.Code)
 	}
+}
+
+// Letters of one conversation are one row and one page. The newest conversation is open at first.
+func TestMailboxUI_Conversations(t *testing.T) {
+	f, box := newMailboxUI(t)
+	if !strings.Contains(f.get("/ui/mailbox"), "まだ手紙はありません") {
+		t.Fatal("an empty mailbox must say so")
+	}
+	if _, err := box.IssueKey(context.Background(), "muse"); err != nil {
+		t.Fatal(err)
+	}
+	first := write(t, box, "claude", "send", map[string]any{"to": "muse", "subject": "first", "body": "ONE"})
+	l, err := box.Letter(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Minute)
+	other := write(t, box, "muse", "send", map[string]any{"subject": "other", "body": "OTHER"})
+	f.now = f.now.Add(time.Minute)
+	second := write(t, box, "claude", "send", map[string]any{"to": "muse", "subject": "second", "body": "TWO", "conversation": l.ConversationID})
+
+	page := f.get("/ui/mailbox")
+	if n := strings.Count(page, `data-at="`); n != 3 { // two rows and the open conversation
+		t.Fatalf("%d", n)
+	}
+	inOrder(t, page, `aria-current="true"`, `<div class="subject">other</div>`, `id="reading"`, "ONE", "TWO")
+	if strings.Contains(page, `class="bubble">OTHER`) {
+		t.Fatal("the other conversation is open too")
+	}
+	for _, id := range []string{first, second} {
+		inOrder(t, f.get("/ui/mailbox/letters/"+id), "panes chosen", `class="bubble">ONE`, `class="bubble">TWO`)
+	}
+	inOrder(t, f.get("/ui/mailbox/letters/"+other), "panes chosen", `class="bubble">OTHER`)
 }

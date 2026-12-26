@@ -31,22 +31,23 @@ const defaultHours = 24
 //go:embed attention.html
 var attentionHTML string
 
+//go:embed mailbox.html
+var mailboxHTML string
+
 var attentionTmpl = template.Must(template.New("attention").Funcs(template.FuncMap{
 	"kind":        func(v string) string { return kindNames[v] },
 	"needs":       func(v string) string { return needsNames[v] },
 	"place":       place,
 	"delivery":    deliveryName,
-	"letterState": func(v string) string { return letterStates[v] },
 	"letterKind":  func(v string) string { return letterKinds[v] },
-	"outcome":     func(v string) string { return replyOutcomes[v] },
-	"messageKind": func(v string) string { return messageKinds[v] },
 	"eventName":   func(v string) string { return eventNames[v] },
 	"wakeOutcome": func(v string) string { return wakeOutcomes[v] },
 	"wakeWay":     func(v string) string { return wakeWays[v] },
-	"letterOpen":  store.MailboxLetter.Open,
+	"initial":     initial,
+	"tint":        tint,
 	"iso":         func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"utc":         func(t time.Time) string { return t.UTC().Format("01-02 15:04 UTC") },
-}).Parse(attentionHTML))
+}).Parse(attentionHTML + mailboxHTML))
 
 var kindNames = map[string]string{
 	"blocked": "確認待ち", "failed": "失敗", "done": "完了", "running": "作業中", "closed": "終了",
@@ -143,18 +144,25 @@ type page struct {
 	Title, Active string
 	Nonce, CSRF   string
 	View          any
+	Mail          bool   // one of the mailbox pages
+	Src           string // for those: where the page can be fetched again
 }
 
 // render writes a complete page or an error, never half a page. Received text is escaped by
 // html/template; the policy makes sure that nothing else could run even if an escape were missed.
 func render(w http.ResponseWriter, sess store.UISession, status int, name, title string, view any) {
+	renderPage(w, sess, status, name, page{Title: title, View: view})
+}
+
+func renderPage(w http.ResponseWriter, sess store.UISession, status int, name string, p page) {
 	nonce, err := randomToken(18)
 	if err != nil {
 		uiError(w, err)
 		return
 	}
+	p.Active, p.Nonce, p.CSRF = name, nonce, sess.CSRFToken
 	var buf bytes.Buffer
-	if err := attentionTmpl.ExecuteTemplate(&buf, name, page{Title: title, Active: name, Nonce: nonce, CSRF: sess.CSRFToken, View: view}); err != nil {
+	if err := attentionTmpl.ExecuteTemplate(&buf, name, p); err != nil {
 		uiError(w, err)
 		return
 	}

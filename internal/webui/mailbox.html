@@ -1,0 +1,288 @@
+{{define "mail-style"}}
+  body.mailbox { --mine: #1b3350; --theirs: #21262f; }
+  .dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--unknown); }
+  .dot.on { background: #53c556; border-color: #53c556; } .dot.ready { border-color: var(--blocked); }
+  .mark { flex: none; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; align-self: start; font-size: 15px; font-weight: 700; color: #0f1117; }
+  .mark.t0 { background: #e0906c; } .mark.t1 { background: #7cc4a4; } .mark.t2 { background: #8fb4ff; }
+  .mark.t3 { background: #d9a8f0; } .mark.t4 { background: #e6c767; } .mark.t5 { background: #7fd0dd; }
+  .mark.small { width: 28px; height: 28px; font-size: 12px; }
+  .s-line { font-size: 13px; font-weight: 600; }
+  .t-blocked, .t-waiting { color: var(--blocked); } .t-running { color: var(--accent); } .t-done { color: #53c556; } .t-failed { color: #ff7b72; } .t-closed { color: var(--muted); }
+  .banner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 14px; margin: 0; font-size: 14px; background: #33290f; border: 1px solid #6b5518; border-radius: 10px; }
+  .banner > :first-child { flex: 1; min-width: 200px; }
+  button.quiet { min-height: 36px; padding: 6px 12px; font-size: 13px; background: transparent; color: var(--muted); }
+  button.quiet:hover { color: var(--text); background: #21262d; }
+  button.main { background: #1f6feb; border-color: #1f6feb; color: #fff; font-weight: 600; } button.main:hover { background: #388bfd; }
+  input[type=hidden] { display: none; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
+
+  /* the letters */
+  body.mailbox main { max-width: 1240px; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  .panes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .pane { min-width: 0; background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+  .top { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  .top h1 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+  .top a.go { font-size: 14px; white-space: nowrap; }
+  .who { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+  .who span { white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
+  .pane .banner { margin: 12px 12px 0; }
+  .threads a { display: flex; gap: 12px; padding: 12px 16px; color: inherit; text-decoration: none; border-bottom: 1px solid var(--border); }
+  .threads a:hover { background: #1e222c; }
+  .threads a > div { flex: 1; min-width: 0; }
+  .threads .line { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+  .threads .names { font-size: 13px; color: var(--muted); }
+  .threads .subject { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .threads .snippet { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .threads time { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .threads .new .subject { font-weight: 700; } .threads .new .names { color: var(--text); }
+  .threads .new time { color: var(--accent); font-weight: 700; } .threads .new time::before { content: "● "; }
+  .empty { padding: 40px 20px; text-align: center; color: var(--muted); }
+  .talk { padding: 16px; display: flex; flex-direction: column; gap: 14px; max-width: 860px; margin: 0 auto; }
+  .talk .about { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; justify-content: center; text-align: center; font-size: 13px; color: var(--muted); }
+  .said { display: flex; gap: 10px; align-items: flex-start; max-width: 88%; scroll-margin: 90px 0 24px; }
+  .said .what { min-width: 0; }
+  .said .by { font-size: 13px; color: var(--muted); margin-bottom: 4px; } .said .by b { color: var(--text); }
+  .said .bubble { width: fit-content; max-width: 100%; padding: 10px 14px; border-radius: 4px 14px 14px 14px; background: var(--theirs); border: 1px solid var(--border); font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .said .note { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .said.mine { flex-direction: row-reverse; margin-left: auto; } .said.mine .by, .said.mine .note { text-align: right; }
+  .said.mine .bubble { margin-left: auto; background: var(--mine); border-color: #2c4d75; border-radius: 14px 4px 14px 14px; }
+  .said.ask .bubble { border-color: var(--blocked); } .said.bad .bubble { border-color: var(--failed); }
+  .now-line { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: center; padding-top: 4px; }
+  .facts { text-align: center; } .facts ul { text-align: left; margin: 0 auto; width: fit-content; max-width: 100%; }
+  #jump { position: sticky; bottom: 14px; justify-self: center; margin: 0 auto 14px; display: block; border-radius: 99px; }
+  #jump[hidden] { display: none; }
+  @media (max-width: 859px) {
+    .panes:not(.chosen) .reading, .panes.chosen .listing { display: none; }
+    .said { max-width: 100%; }
+    body.mailbox main { margin: 0 auto; padding: 0; } .pane { border-width: 0; border-radius: 0; }
+    .reading .top { position: sticky; top: 0; z-index: 1; background: var(--card); }
+  }
+  @media (min-width: 860px) {
+    body.mailbox { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+    body.mailbox main { flex: 1; min-height: 0; width: 100%; margin: 12px auto; grid-template-rows: auto minmax(0, 1fr); }
+    body.mailbox main > #stale[hidden] { display: block; visibility: hidden; height: 0; padding: 0; border: 0; margin-bottom: -12px; }
+    .panes { grid-template-columns: 360px minmax(0, 1fr); min-height: 0; }
+    .pane { overflow-y: auto; }
+    .top { position: sticky; top: 0; z-index: 1; background: var(--card); }
+    .reading a.back { display: none; }
+    .threads a[aria-current] { background: #232a38; box-shadow: inset 3px 0 var(--accent); }
+  }
+
+  /* the agents */
+  body.mailbox-agents main { max-width: 780px; }
+  .title { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; } .title h1 { font-size: 20px; margin: 0; }
+  .title a { font-size: 14px; }
+  #agents, #rest { display: grid; gap: 16px; }
+  .agent { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 0 14px; }
+  .agent > div { min-width: 0; }
+  .agent h2 { margin: 0; font-size: 16px; } .agent h2 small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+  .agent .is { display: flex; gap: 8px; align-items: center; font-size: 14px; margin: 2px 0 0; }
+  dl { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 6px 12px; margin: 12px 0 0; font-size: 14px; }
+  dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0; }
+  .ways { display: grid; gap: 10px; margin-top: 12px; } .ways > div { padding: 12px 14px; background: var(--bg); border-radius: 8px; font-size: 14px; }
+  .ways p { margin: 2px 0 8px; color: var(--muted); font-size: 13px; } .ways pre { margin: 0; background: var(--card); }
+  @media (min-width: 700px) { .ways { grid-template-columns: 1fr 1fr; } }
+  form.fields { display: grid; gap: 12px; max-width: 560px; } form.fields label { display: grid; gap: 4px; font-size: 14px; } form.fields input { width: 100%; }
+  form.fields button { justify-self: start; }
+  section summary { font-size: 15px; color: var(--text); padding: 0; } section details[open] summary { margin-bottom: 10px; } .agent details { margin-top: 8px; } .agent summary { font-size: 13px; color: var(--muted); }
+  .wakes li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 6px 0; font-size: 13px; color: var(--muted); }
+{{end}}
+
+{{define "mark"}}<span class="mark t{{tint .}}" aria-hidden="true">{{initial .}}</span>{{end}}
+{{define "mark-small"}}<span class="mark small t{{tint .}}" aria-hidden="true">{{initial .}}</span>{{end}}
+
+{{define "mailbox"}}{{template "head" .}}{{$csrf := .CSRF}}
+<section id="stale" class="stale" role="status" hidden></section>
+{{with .View}}<div class="panes{{if .Chosen}} chosen{{end}}">
+<div class="pane listing" id="list" data-live>
+  <div class="top"><h1>受信箱</h1><a class="go" id="to-agents" href="/ui/mailbox/agents">相手と設定</a></div>
+  <div class="who">{{range .Agents}}<span title="{{if not .Access}}まだつながっていません{{else if .LastSeen.IsZero}}gateway の起動後はまだ来ていません{{else}}つながっています{{end}}"><i class="dot {{.Dot}}"></i>{{.Name}}</span>{{end}}</div>
+  {{if not .StoppedAt.IsZero}}<form class="banner" method="post" action="/ui/mailbox/resume">
+    <span>{{template "time" .StoppedAt}} から、すべてのやり取りを止めています。</span>
+    <input type="hidden" name="csrf_token" value="{{$csrf}}"><button id="resume">再開する</button>
+  </form>{{end}}
+  {{if .Asking}}<div class="banner"><span>新着の知らせの送り先を許可するか、確認が要ります。</span><a id="to-asking" href="/ui/mailbox/agents">確認する</a></div>{{end}}
+  {{if .Threads}}<ul class="threads">{{range .Threads}}
+    <li><a id="c-{{.ConversationID}}" href="/ui/mailbox/letters/{{.LetterID}}" data-conv="{{.ConversationID}}" data-at="{{iso .Last.At}}"{{if .Selected}} aria-current="true"{{end}}>
+      {{if eq .Sender "claude"}}{{template "mark" .Recipient}}{{else}}{{template "mark" .Sender}}{{end}}
+      <div>
+        <div class="line"><span class="names">{{.Sender}} → {{.Recipient}}</span>{{template "time" .Last.At}}</div>
+        <div class="subject">{{.Subject}}</div>
+        <div class="snippet">{{.Last.By}}: {{.Snippet}}</div>
+        <div class="s-line t-{{.Tone}}">{{.Status}}</div>
+      </div>
+    </a></li>{{end}}</ul>
+    {{if .More}}<p class="empty">新しい手紙の分だけを表示しています。</p>{{end}}
+  {{else}}<p class="empty">まだ手紙はありません。<br>相手をつなぐと、届いた手紙がここに自動で出ます。</p>{{end}}
+</div>
+<div class="pane reading" id="reading" data-live{{with .Open}} data-conv="{{.ID}}" data-at="{{iso .Last}}"{{end}}>
+  {{with .Open}}<div class="top"><div><a class="go back" id="back" href="/ui/mailbox">← 一覧</a><h1>{{.Subject}}</h1><div class="meta">{{range $i, $n := .Between}}{{if $i}} と {{end}}{{$n}}{{end}} のやり取り</div></div></div>
+  <div class="talk">{{$subject := .Subject}}{{range $n, $l := .Letters}}
+    {{if and $n (ne .Subject $subject)}}<div class="about"><b>{{.Subject}}</b></div>{{end}}
+    {{range .Said}}<article class="said{{if eq .By "claude"}} mine{{end}}{{if eq .Tone "blocked"}} ask{{else if eq .Tone "failed"}} bad{{end}}">
+      {{template "mark-small" .By}}
+      <div class="what"><div class="by"><b>{{.By}}</b>　{{.Label}}　{{template "time" .At}}</div>
+      <div class="bubble">{{.Body}}</div>
+      {{if .Note}}<div class="note">{{.Note}}{{if not .NoteAt.IsZero}} {{template "time" .NoteAt}}{{end}}</div>{{end}}</div>
+    </article>{{end}}
+    <div class="now-line"><span class="s-line t-{{.Tone}}">{{.Status}}</span>{{if .Open}}<form method="post" action="/ui/mailbox/letters/{{.LetterID}}/cancel" data-confirm="この手紙を取り消しますか？ 始まった作業は止まりません。">
+      <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet" id="cancel-{{.LetterID}}">取り消す</button>
+    </form>{{end}}</div>
+    <details class="facts" id="facts-{{.LetterID}}"><summary>手紙の詳細</summary><ul class="meta">
+      <li>送信 {{template "time" .CreatedAt}}　期限 {{template "time" .ExpiresAt}}</li>
+      {{if .Returns}}<li>返事がなく箱に戻った回数 {{.Returns}}</li>{{end}}
+      <li>手紙の番号 {{.LetterID}}</li><li>会話の番号 {{.ConversationID}}（{{.Hop}} 通目）</li>
+    </ul></details>
+  {{end}}</div>
+  <button id="jump" class="main" hidden>新しい書き込みを見る ↓</button>
+  {{else}}<p class="empty">手紙が届くと、ここで読めます。</p>{{end}}
+</div>
+</div>{{end}}{{template "foot" .}}{{end}}
+
+{{define "mail-script"}}<script nonce="{{.Nonce}}">
+(() => {
+  const reading = document.getElementById('reading'), list = document.getElementById('list');
+  if (!reading) return;
+  const visible = () => reading.offsetParent !== null;
+  const box = () => getComputedStyle(reading).overflowY === 'auto' ? reading : document.scrollingElement;
+  const said = () => [...reading.querySelectorAll('.said')];
+
+  // On a wide screen the newest conversation is open. Keep that one when a newer letter comes.
+  if (visible() && reading.dataset.conv && !document.querySelector('.panes.chosen'))
+    history.replaceState(null, '', list.querySelector('[aria-current]').href);
+
+  // What this browser has shown already. The first visit starts with nothing new.
+  const key = 'mailbox-seen';
+  let seen = null;
+  try { seen = JSON.parse(localStorage.getItem(key)); } catch {}
+  function marks() {
+    const rows = [...list.querySelectorAll('[data-conv]')], first = !seen;
+    const next = {};
+    for (const a of rows) {
+      const open = visible() && !document.hidden && a.dataset.conv === reading.dataset.conv;
+      const at = first || open ? a.dataset.at : seen[a.dataset.conv];
+      if (at) next[a.dataset.conv] = at;
+      a.classList.toggle('new', !at || at < a.dataset.at);
+    }
+    seen = next;
+    try { localStorage.setItem(key, JSON.stringify(seen)); } catch {}
+    const n = rows.filter(a => a.classList.contains('new')).length;
+    document.title = (n ? '(' + n + ') ' : '') + '受信箱';
+  }
+
+  let count = said().length;
+  function jump() {
+    const last = said().at(-1), b = document.getElementById('jump');
+    last?.scrollIntoView({ block: 'start' });
+    if (b) b.hidden = true;
+  }
+  function near() { const b = box(); return b.scrollHeight - b.scrollTop - b.clientHeight < 160; }
+  let end = near();
+  addEventListener('scroll', () => {
+    end = near();
+    const b = document.getElementById('jump');
+    if (end && b) b.hidden = true;
+  }, true);
+  reading.addEventListener('click', e => { if (e.target.id === 'jump') jump(); });
+  document.addEventListener('live', () => {
+    const n = said().length;
+    if (visible() && n > count) {
+      if (end) jump(); else document.getElementById('jump').hidden = false;
+    }
+    count = n;
+    marks();
+  });
+  document.addEventListener('visibilitychange', marks);
+  if (visible() && count > 1) jump();
+  marks();
+})();
+</script>{{end}}
+
+{{define "mailbox-agents"}}{{template "head" .}}{{$csrf := .CSRF}}
+<section id="stale" class="stale" role="status" hidden></section>
+{{with .View}}{{$issuer := .Issuer}}
+<div class="title"><h1>相手と設定</h1><a href="/ui/mailbox">← 受信箱</a></div>
+{{if .NewKey}}<section role="status">
+  <h1>{{.NewAgent}} の鍵を発行しました</h1>
+  <p>この画面を離れると二度と表示できません。{{.NewAgent}} の秘密情報の入力欄に登録し、会話には貼らないでください。</p>
+  <p class="meta">接続先</p>
+  <pre>{{.Issuer}}/agents/mcp</pre>
+  <p class="meta">認証（Authorization ヘッダー）</p>
+  <pre>Bearer {{.NewKey}}</pre>
+</section>{{end}}
+{{with .Error}}<section><p class="problem" role="alert">{{.}}</p></section>{{end}}
+<div id="agents" data-live>
+{{if not .StoppedAt.IsZero}}<form class="banner" method="post" action="/ui/mailbox/resume">
+  <span>{{template "time" .StoppedAt}} から、すべてのやり取りを止めています。</span>
+  <input type="hidden" name="csrf_token" value="{{$csrf}}"><button id="resume">再開する</button>
+</form>{{end}}
+{{range .Agents}}{{$agent := .Name}}{{range .Hosts}}{{if not .Allowed}}<div class="banner">
+  <span><b>{{$agent}}</b> が、新着の知らせを <code>{{.Host}}</code> で受け取る許可を求めています。知っているサービスの名前のときだけ許可してください。送るのは手紙の番号と種類だけです。</span>
+  <div class="acts"><form method="post" action="/ui/mailbox/hosts/allow">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="agent" value="{{$agent}}"><input type="hidden" name="host" value="{{.Host}}">
+    <button class="main">許可する</button>
+  </form>
+  <form method="post" action="/ui/mailbox/hosts/remove">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="agent" value="{{$agent}}"><input type="hidden" name="host" value="{{.Host}}">
+    <button>断る</button>
+  </form></div>
+</div>{{end}}{{end}}{{end}}
+{{range .Agents}}{{$a := .}}<section class="agent">
+  {{template "mark" .Name}}
+  <div>
+    <h2>{{.Name}}{{with .Title}}<small>{{.}}</small>{{end}}</h2>
+    <p class="is"><i class="dot {{.Dot}}"></i>{{if not .Access}}まだつながっていません{{else if .LastSeen.IsZero}}つなぐ準備はできています。gateway の起動後はまだ来ていません{{else}}<span>つながっています。最後に来た時刻 {{template "time" .LastSeen}}</span>{{end}}</p>
+    {{if not .Own}}{{if or .Access .Start .Hosts}}<dl>
+      {{if .Access}}<dt>つなぎ方</dt><dd>{{range .Connections}}<div>アプリのログイン: {{.ClientName}}（{{template "time" .CreatedAt}} に許可）</div>{{end}}{{with .Key}}<div>鍵（{{template "time" .CreatedAt}} に発行）</div>{{end}}</dd>{{end}}
+      <dt>新着の知らせ</dt><dd>{{if .Start}}<div>Webhook <code>{{.Start.Host}}</code></div>{{end}}
+        {{range .Hosts}}{{if .Allowed}}<div>MCP Events <code>{{.Host}}</code>{{range .Subscriptions}}<div class="meta">{{eventName .Name}}　期限 {{template "time" .ExpiresAt}}{{if not .DeliveredAt.IsZero}}　最後に届いた時刻 {{template "time" .DeliveredAt}}{{end}}{{if not .FailedAt.IsZero}}　<span class="problem">{{wakeOutcome .LastError}}</span>{{end}}</div>{{else}}<div class="meta">許可しています。購読はまだありません。相手にもう一度購読を頼んでください</div>{{end}}</div>{{else}}<div>MCP Events <code>{{.Host}}</code><div class="meta t-blocked">許可を待っています</div></div>{{end}}{{end}}
+        {{if not (or .Start .Hosts)}}なし。相手が見に来たときに読みます{{end}}</dd>
+    </dl>{{end}}
+    {{if not .Access}}<div class="ways">
+      <div><b>アプリのログインでつなぐ</b><p>ChatGPT など。この接続先を登録すると、許可の画面が開きます。鍵は要りません。</p><pre>{{$issuer}}/agents/mcp</pre></div>
+      <div><b>鍵でつなぐ</b><p>トークンを設定できるアプリや VM 向け。どちらか一方だけで使えます。</p><form method="post" action="/ui/mailbox/keys"><input type="hidden" name="csrf_token" value="{{$csrf}}"><button id="key-{{.Name}}" name="agent" value="{{.Name}}">鍵を発行</button></form></div>
+    </div>{{end}}
+    {{if or .Access .Start .Hosts}}<details id="change-{{.Name}}"><summary>設定を変える</summary>
+      <div class="acts">
+      {{if .Key}}<form method="post" action="/ui/mailbox/keys/{{.Key.KeyID}}/revoke" data-confirm="{{.Name}} の鍵を止めますか？ {{if .Connections}}鍵では使えなくなります。アプリのログインによる接続は残ります。{{else}}このエージェントは受信箱を使えなくなります。{{end}}">
+        <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet">鍵を止める</button>
+      </form>{{else if .Access}}<form method="post" action="/ui/mailbox/keys">
+        <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet" name="agent" value="{{.Name}}">鍵を発行</button>
+      </form>{{end}}
+      {{range .Connections}}<form method="post" action="/ui/mailbox/connections/{{.ID}}/revoke" data-confirm="{{.ClientName}} との接続を切りますか？ もう一度つなぐには、アプリからのログインが要ります。">
+        <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet">{{.ClientName}} との接続を切る</button>
+      </form>{{end}}
+      {{with .Start}}<form method="post" action="/ui/mailbox/starts/remove" data-confirm="{{.Agent}} の Webhook の URL とトークンを削除しますか？{{if .Added}} このエージェントの鍵と接続も消えます。{{end}}">
+        <input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="agent" value="{{.Agent}}"><button class="quiet">{{if .Added}}相手ごと削除{{else}}Webhook を削除{{end}}</button>
+      </form>{{end}}
+      {{range .Hosts}}{{if .Allowed}}<form method="post" action="/ui/mailbox/hosts/remove" data-confirm="{{.Agent}} の {{.Host}} への知らせを止めますか？ 購読も消えます。">
+        <input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="agent" value="{{.Agent}}"><input type="hidden" name="host" value="{{.Host}}"><button class="quiet">{{.Host}} への知らせを止める</button>
+      </form>{{end}}{{end}}
+      </div>
+    </details>{{end}}{{end}}
+  </div>
+</section>{{end}}
+</div>
+<section id="starts"><details{{if or .StartError (not .Registered)}} open{{end}}>
+  <summary><b>Webhook で起こす相手を登録（Grok Bot など）</b></summary>
+  <p class="meta">手紙が届いたら、登録した URL を呼んで起こします。送るのは手紙の番号と種類だけです。</p>
+  <form class="fields" method="post" action="/ui/mailbox/starts" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    {{with .StartError}}<p class="problem" role="alert">{{.}}。URL とトークンはもう一度入れてください。</p>{{end}}
+    <label>名前 <input name="agent" value="{{or .StartAgent "grok-bot"}}" required maxlength="32" pattern="[a-z][a-z0-9\-]*" title="英小文字で始まる、英小文字と数字と -" autocapitalize="none" autocomplete="off"></label>
+    <label>Webhook の URL <input name="url" type="url" required maxlength="2048" placeholder="https://" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+    <label>秘密のトークン <input name="token" type="password" required maxlength="4096" autocomplete="new-password"></label>
+    <button class="main">登録する</button>
+    <p class="meta">登録済みの名前なら、URL とトークンを差し替えます。新しい名前なら相手として追加します。登録した後、URL の続きとトークンは表示しません。</p>
+  </form>
+</details></section>
+<div id="rest" data-live>
+{{if .Wakes}}<section><details id="wakes"><summary><b>最近送った知らせ</b></summary>
+  <ul class="wakes">{{range .Wakes}}<li>{{template "time" .At}}<b>{{.Agent}}</b><span>{{wakeWay .Via}}</span><span>{{wakeOutcome .Outcome}}</span><a href="/ui/mailbox/letters/{{.LetterID}}">手紙</a></li>{{end}}</ul>
+</details></section>{{end}}
+{{if .StoppedAt.IsZero}}<section><form class="acts" method="post" action="/ui/mailbox/stop" data-confirm="すべてのやり取りを止めますか？ 届いている手紙は残ります。">
+  <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet" id="stop">すべてのやり取りを止める</button><span class="meta">届いている手紙は残り、いつでも再開できます。</span>
+</form></section>{{end}}
+</div>
+{{end}}{{template "foot" .}}{{end}}

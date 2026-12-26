@@ -302,6 +302,11 @@ func (s *Service) Letter(ctx context.Context, id string) (store.MailboxLetter, e
 	return s.store.GetMailboxLetter(ctx, "", id)
 }
 
+// Conversation returns the letters that belong together, oldest first.
+func (s *Service) Conversation(ctx context.Context, id string) ([]store.MailboxLetter, error) {
+	return s.store.ListMailboxConversation(ctx, id)
+}
+
 // Cancel withdraws an open letter.
 func (s *Service) Cancel(ctx context.Context, id string) error {
 	l, err := s.store.GetMailboxLetter(ctx, "", id)

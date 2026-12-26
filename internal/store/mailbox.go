@@ -879,6 +879,18 @@ func (s *Store) ListMailboxLetters(ctx context.Context, agent string, limit int)
 		`WHERE ?1 = '' OR l.sender = ?1 OR l.recipient = ?1 ORDER BY l.seq DESC LIMIT ?2`, agent, limit)
 }
 
+// ListMailboxConversation returns the letters of a conversation, oldest first, with what was written
+// on them in between.
+func (s *Store) ListMailboxConversation(ctx context.Context, conversation string) ([]MailboxLetter, error) {
+	out, err := queryMailboxLetters(ctx, s.db, `WHERE l.conversation_id = ? ORDER BY l.seq`, conversation)
+	for i := range out {
+		if err == nil {
+			out[i].Messages, err = queryMailboxMessages(ctx, s.db, out[i].LetterID)
+		}
+	}
+	return out, err
+}
+
 // requireRow turns "nothing matched" into missing.
 func requireRow(res sql.Result, missing error) error {
 	n, err := res.RowsAffected()

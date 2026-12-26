@@ -183,6 +183,23 @@ func TestSubscribe_NeedsTheHumanAndTheReceiver(t *testing.T) {
 		_, e = f.subscribe(muse, url, secret("a"), "")
 		wantCode(t, e, -32024, "callback_not_allowed")
 	}
+	// A client may show its model only that something failed, so the tools say it too.
+	waits := func() bool {
+		var both int
+		for _, tool := range []string{"wait", "show"} {
+			out, err := f.box.Call(context.Background(), "muse", tool, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out, "許可を待っています") {
+				both++
+			}
+		}
+		return both == 2
+	}
+	if !waits() {
+		t.Fatal("the agent cannot learn why it was refused")
+	}
 	if items := f.phone(); len(items) != 1 || strings.Contains(items[0].Event.Text+items[0].Event.Body, "127.0.0.1") {
 		t.Fatalf("%+v", items)
 	}
@@ -192,6 +209,9 @@ func TestSubscribe_NeedsTheHumanAndTheReceiver(t *testing.T) {
 	}
 	if err := f.box.SetCallbackHost(context.Background(), "muse", hosts[0].Host, true); err != nil || len(f.phone()) != 0 {
 		t.Fatal(err, "or the alert stayed")
+	}
+	if waits() {
+		t.Fatal("still told to ask the user")
 	}
 
 	r.mute = true
