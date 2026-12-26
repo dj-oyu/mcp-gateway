@@ -369,8 +369,8 @@ func TestRevokedKey(t *testing.T) {
 	} {
 		r := httptest.NewRequest("POST", "/agents/mcp", nil)
 		r.Header.Set("Authorization", header)
-		if agent, ok := f.box.Authenticate(r); ok != (want != "") || ok && agent != want {
-			t.Errorf("%.12s… = %q %v", header, agent, ok)
+		if c, ok := f.box.Authenticate(r); ok != (want != "") || ok && (c.Agent != want || !strings.HasPrefix(c.Principal, "key:")) {
+			t.Errorf("%.12s… = %+v %v", header, c, ok)
 		}
 	}
 	// An agent that was taken out of the configuration is locked out, whatever keys are left.

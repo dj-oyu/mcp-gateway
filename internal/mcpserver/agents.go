@@ -5,20 +5,24 @@ import (
 	"net/http"
 
 	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
+	"github.com/dj-oyu/mcp-gateway/internal/oauth"
 )
 
 // AgentServer is the entrance for agents that must reach nothing but their mailbox. It has its own
 // list of tools and no way to the /mcp filesystem.
 type AgentServer struct {
-	box *mailbox.Service
+	box       *mailbox.Service
+	challenge string // WWW-Authenticate, which leads an OAuth client to the login
 }
 
-func NewAgentServer(box *mailbox.Service) *AgentServer { return &AgentServer{box: box} }
+func NewAgentServer(box *mailbox.Service, issuer string) *AgentServer {
+	return &AgentServer{box: box, challenge: oauth.MailboxChallenge(issuer)}
+}
 
 func (s *AgentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	agent, ok := s.box.Authenticate(r)
+	caller, ok := s.box.Authenticate(r)
 	if !ok {
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.Header().Set("WWW-Authenticate", s.challenge)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -66,7 +70,7 @@ func (s *AgentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp.Error = &rpcError{Code: -32602, Message: "invalid params"}
 			break
 		}
-		text, err := s.box.Call(r.Context(), agent, params.Name, params.Arguments)
+		text, err := s.box.Call(r.Context(), caller.Agent, params.Name, params.Arguments)
 		if err != nil {
 			text = err.Error()
 		}

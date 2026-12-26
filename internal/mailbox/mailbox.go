@@ -26,10 +26,11 @@ const (
 	// MaxReturns is how often a letter may come back unanswered before it is given up.
 	MaxReturns = 2
 
-	agentKeyPrefix = "mga_"
-	settleEvery    = time.Minute
-	maxWaiters     = 4 // long polls per agent
-	listLimit      = 20
+	agentKeyPrefix   = "mga_"
+	connectionPrefix = "mgc_" // access tokens that internal/oauth gives out
+	settleEvery      = time.Minute
+	maxWaiters       = 4 // long polls per agent
+	listLimit        = 20
 )
 
 // Adapter tells the recipient that something is new. The event never holds a subject or a body.
@@ -188,7 +189,11 @@ func (s *Service) LastSeen(agent string) time.Time {
 // reachable reports whether a peer has a way to fetch its letters.
 func (s *Service) reachable(ctx context.Context, peer string) (bool, error) {
 	keys, err := s.store.ListMailboxAgentKeys(ctx)
-	return slices.ContainsFunc(keys, func(k store.MailboxAgentKey) bool { return k.Agent == peer }), err
+	if err != nil || slices.ContainsFunc(keys, func(k store.MailboxAgentKey) bool { return k.Agent == peer }) {
+		return err == nil, err
+	}
+	conns, err := s.store.ListMailboxConnections(ctx, s.now())
+	return slices.ContainsFunc(conns, func(c store.MailboxConnection) bool { return c.Agent == peer }), err
 }
 
 // callerOnMCP maps a caller of mcp_exec to its agent. Other clients of /mcp, and the OpenAI tunnel,
@@ -208,21 +213,37 @@ func (s *Service) callerOnMCP(ctx context.Context) (string, bool) {
 	return Claude, strings.Contains(strings.ToLower(c.ClientName), s.clientName)
 }
 
-// Authenticate returns the agent that the key of a request to /agents/mcp belongs to.
-func (s *Service) Authenticate(r *http.Request) (string, bool) {
+// Caller is who made a request to /agents/mcp.
+type Caller struct {
+	Agent     string
+	Principal string // the key or the connection it came with, which is what the human can revoke
+}
+
+// Authenticate returns whom the key or the OAuth token of a request to /agents/mcp belongs to.
+func (s *Service) Authenticate(r *http.Request) (Caller, bool) {
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	// Anyone on the internet can get here, so look at the database only for a well-formed key.
-	if !ok || !strings.HasPrefix(raw, agentKeyPrefix) || len(raw) != len(agentKeyPrefix)+64 {
-		return "", false
+	var c Caller
+	var err error
+	switch {
+	case ok && strings.HasPrefix(raw, agentKeyPrefix) && len(raw) == len(agentKeyPrefix)+64:
+		var k store.MailboxAgentKey
+		k, err = s.store.FindMailboxAgent(r.Context(), hashKey(raw))
+		c = Caller{k.Agent, "key:" + k.KeyID}
+	case ok && strings.HasPrefix(raw, connectionPrefix) && len(raw) == len(connectionPrefix)+52:
+		var conn store.MailboxConnection
+		conn, err = s.store.FindMailboxConnection(r.Context(), hashKey(raw), s.now())
+		c = Caller{conn.Agent, "conn:" + conn.ID}
+	default:
+		return Caller{}, false
 	}
-	agent, err := s.store.FindMailboxAgent(r.Context(), hashKey(raw))
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			log.Printf("mailbox: read agent key: %v", err)
 		}
-		return "", false
+		return Caller{}, false
 	}
-	return agent, s.isPeer(agent)
+	return c, s.isPeer(c.Agent)
 }
 
 // ---- The human's side (Web UI) ----
@@ -249,6 +270,15 @@ func (s *Service) Keys(ctx context.Context) ([]store.MailboxAgentKey, error) {
 
 func (s *Service) RevokeKey(ctx context.Context, keyID string) error {
 	return s.store.RevokeMailboxAgentKey(ctx, keyID)
+}
+
+// Connections lists the OAuth clients that the human let in as an agent.
+func (s *Service) Connections(ctx context.Context) ([]store.MailboxConnection, error) {
+	return s.store.ListMailboxConnections(ctx, s.now())
+}
+
+func (s *Service) RevokeConnection(ctx context.Context, id string) error {
+	return s.store.DeleteMailboxConnection(ctx, id)
 }
 
 func (s *Service) Letters(ctx context.Context, limit int) ([]store.MailboxLetter, error) {

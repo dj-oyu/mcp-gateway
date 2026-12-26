@@ -389,7 +389,7 @@ func TestMailboxAgentKeys(t *testing.T) {
 	if err := f.st.CreateMailboxAgentKey(f.ctx, k); err != nil {
 		t.Fatal(err)
 	}
-	if a, err := f.st.FindMailboxAgent(f.ctx, "h1"); err != nil || a != "muse" {
+	if a, err := f.st.FindMailboxAgent(f.ctx, "h1"); err != nil || a.Agent != "muse" || a.KeyID == "" {
 		t.Fatalf("%q %v", a, err)
 	}
 	k.KeyHash, k.KeyID = "h2", "i2"

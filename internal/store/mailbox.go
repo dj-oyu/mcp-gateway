@@ -357,6 +357,12 @@ func settleMailboxTx(ctx context.Context, tx *sql.Tx, now time.Time, maxReturns 
 			_, err = tx.ExecContext(ctx,
 				`UPDATE mbx_letters SET state = 'waiting', returns = ?, lease_until = NULL WHERE letter_id = ?`,
 				returns, l.LetterID)
+			if err == nil { // it is new again, so whoever wakes the recipient must do it again
+				_, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
+					Recipient: l.Recipient, Name: "letter.received", LetterID: l.LetterID, ConversationID: l.ConversationID,
+					Sender: l.Sender, Kind: l.Kind, At: time.Unix(ts, 0),
+				}, "returned-"+strconv.FormatInt(ts, 10))
+			}
 		}
 		if err != nil {
 			return nil, false, err
@@ -384,9 +390,9 @@ func (s *Store) SettleMailbox(ctx context.Context, now time.Time, maxReturns int
 }
 
 // appendMailboxEventTx logs that something is new. It must share the transaction of the change it
-// reports, so neither can exist without the other. message is what it reports, or 0 for the letter
-// itself and its final reply.
-func appendMailboxEventTx(ctx context.Context, tx *sql.Tx, ev MailboxEvent, message int64) (MailboxEvent, error) {
+// reports, so neither can exist without the other. what tells it from other events
+// of the same letter and name; empty for the letter itself and its final reply.
+func appendMailboxEventTx(ctx context.Context, tx *sql.Tx, ev MailboxEvent, what string) (MailboxEvent, error) {
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO mbx_positions (recipient, last_cursor) VALUES (?, 1)
 		 ON CONFLICT (recipient) DO UPDATE SET last_cursor = last_cursor + 1
@@ -394,8 +400,8 @@ func appendMailboxEventTx(ctx context.Context, tx *sql.Tx, ev MailboxEvent, mess
 		return MailboxEvent{}, err
 	}
 	ev.EventID = ev.LetterID + "/" + ev.Name
-	if message != 0 {
-		ev.EventID += "/" + strconv.FormatInt(message, 10)
+	if what != "" {
+		ev.EventID += "/" + what
 	}
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO mbx_events (recipient, cursor, event_id, name, letter_id, conversation_id, sender, kind, at)
@@ -544,7 +550,7 @@ func (s *Store) SendMailboxLetter(ctx context.Context, d MailboxDraft, now time.
 	ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
 		Recipient: d.Recipient, Name: "letter.received", LetterID: id, ConversationID: d.ConversationID,
 		Sender: d.Sender, Kind: d.Kind, At: time.Unix(ts, 0),
-	}, 0)
+	}, "")
 	if err != nil {
 		return fail(err)
 	}
@@ -714,7 +720,7 @@ func (s *Store) ReplyMailboxLetter(ctx context.Context, agent, letterID, outcome
 		ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
 			Recipient: l.Sender, Name: "letter.replied", LetterID: letterID, ConversationID: l.ConversationID,
 			Sender: agent, Kind: "reply", At: time.Unix(ts, 0),
-		}, 0)
+		}, "")
 		return ev, true, err
 	})
 }
@@ -792,7 +798,7 @@ func (s *Store) AskMailboxSender(ctx context.Context, agent, letterID, body stri
 		ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
 			Recipient: l.Sender, Name: "letter.replied", LetterID: letterID, ConversationID: l.ConversationID,
 			Sender: agent, Kind: "question", At: time.Unix(ts, 0),
-		}, n)
+		}, strconv.FormatInt(n, 10))
 		return ev, true, err
 	})
 }
@@ -832,7 +838,7 @@ func (s *Store) AnswerMailboxQuestion(ctx context.Context, agent, letterID, body
 		ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
 			Recipient: l.Recipient, Name: "letter.received", LetterID: letterID, ConversationID: l.ConversationID,
 			Sender: agent, Kind: "answer", At: time.Unix(ts, 0),
-		}, n)
+		}, strconv.FormatInt(n, 10))
 		return ev, true, err
 	})
 }
@@ -1037,15 +1043,17 @@ func (s *Store) CreateMailboxAgentKey(ctx context.Context, k MailboxAgentKey) er
 	return requireRow(res, ErrMailboxAgentKeyTaken)
 }
 
-// FindMailboxAgent returns the agent an active key belongs to.
-func (s *Store) FindMailboxAgent(ctx context.Context, keyHash string) (string, error) {
-	var agent string
+// FindMailboxAgent returns an active key by its hash, and with it the agent it belongs to.
+func (s *Store) FindMailboxAgent(ctx context.Context, keyHash string) (MailboxAgentKey, error) {
+	k := MailboxAgentKey{KeyHash: keyHash}
+	var created int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT agent FROM mbx_agent_keys WHERE key_hash = ? AND revoked = 0`, keyHash).Scan(&agent)
+		`SELECT key_id, agent, created_at FROM mbx_agent_keys WHERE key_hash = ? AND revoked = 0`, keyHash).Scan(&k.KeyID, &k.Agent, &created)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return MailboxAgentKey{}, ErrNotFound
 	}
-	return agent, err
+	k.CreatedAt = time.Unix(created, 0)
+	return k, err
 }
 
 // ListMailboxAgentKeys returns the active keys.
@@ -1080,6 +1088,15 @@ func (s *Store) RevokeMailboxAgentKey(ctx context.Context, keyID string) error {
 
 // SweepMailbox deletes letters and events older than keep. Open letters expire long before that.
 func (s *Store) SweepMailbox(ctx context.Context, now time.Time, keep time.Duration) (int64, error) {
+	total, err := s.sweepMailboxAccess(ctx, now, keep)
+	if err != nil {
+		return total, err
+	}
+	n, err := s.sweepMailboxLetters(ctx, now, keep)
+	return total + n, err
+}
+
+func (s *Store) sweepMailboxLetters(ctx context.Context, now time.Time, keep time.Duration) (int64, error) {
 	before := now.Add(-keep).Unix()
 	var old int
 	if err := s.db.QueryRowContext(ctx,

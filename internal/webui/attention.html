@@ -351,15 +351,21 @@
   <ul>
     <li class="entry"><div><b>claude</b><div class="meta">この gateway に接続済みの Claude　{{if .ClaudeSeen.IsZero}}起動してからまだ見に来ていません{{else}}最後に来た時刻 {{template "time" .ClaudeSeen}}{{end}}</div></div></li>
     {{range .Agents}}<li class="entry">
-    <div><b>{{.Name}}</b><div class="meta">{{with .Key}}鍵の発行 {{template "time" .CreatedAt}}{{else}}鍵がないため接続できません{{end}}　{{if .LastSeen.IsZero}}起動してからまだ見に来ていません{{else}}最後に来た時刻 {{template "time" .LastSeen}}{{end}}</div></div>
+    <div><b>{{.Name}}</b>{{with .Title}}　{{.}}{{end}}<div class="meta">{{with .Key}}鍵の発行 {{template "time" .CreatedAt}}　{{else}}{{if not .Connections}}鍵も接続もないため、受信箱を使えません　{{end}}{{end}}{{if .LastSeen.IsZero}}起動してからまだ見に来ていません{{else}}最後に来た時刻 {{template "time" .LastSeen}}{{end}}</div></div>
     {{if .Key}}<form method="post" action="/ui/mailbox/keys/{{.Key.KeyID}}/revoke" data-confirm="{{.Name}} の鍵を止めますか？ このエージェントは受信箱を使えなくなります。">
       <input type="hidden" name="csrf_token" value="{{$csrf}}">
       <button>鍵を止める</button>
     </form>{{else}}<form method="post" action="/ui/mailbox/keys">
       <input type="hidden" name="csrf_token" value="{{$csrf}}">
       <button name="agent" value="{{.Name}}">鍵を発行</button>
-    </form>{{end}}</li>{{end}}
+    </form>{{end}}</li>{{$agent := .Name}}{{range .Connections}}<li class="entry">
+    <div>{{$agent}} としての接続: {{.ClientName}}<div class="meta">許可した時刻 {{template "time" .CreatedAt}}　名前はアプリの自己申告です</div></div>
+    <form method="post" action="/ui/mailbox/connections/{{.ID}}/revoke" data-confirm="この接続を切りますか？ もう一度つなぐには、アプリからのログインが要ります。">
+      <input type="hidden" name="csrf_token" value="{{$csrf}}">
+      <button>接続を切る</button>
+    </form></li>{{end}}{{end}}
   </ul>
+  <p class="meta">OAuth でログインするアプリの接続先は {{.Issuer}}/agents/mcp です。鍵は要りません。</p>
 </section>
 <section>
   <h1>手紙</h1>

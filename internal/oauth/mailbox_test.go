@@ -1,0 +1,287 @@
+package oauth_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
+	"github.com/dj-oyu/mcp-gateway/internal/oauth"
+	"github.com/dj-oyu/mcp-gateway/internal/store"
+)
+
+const (
+	mbxBack     = "https://chat.example.com/cb"
+	mbxVerifier = "mailbox-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+)
+
+type mbxOAuth struct {
+	t   *testing.T
+	st  *store.Store
+	box *mailbox.Service
+	mux *http.ServeMux
+	now time.Time
+}
+
+func newMbxOAuth(t *testing.T) *mbxOAuth {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "oauth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f := &mbxOAuth{t: t, st: st, mux: http.NewServeMux(), now: time.Unix(10000, 0)}
+	clock := func() time.Time { return f.now }
+	srv := oauth.NewServer(oauth.Config{
+		IssuerURL: "https://sbc.ts.net", AllowedGoogleSub: "owner", Store: st, OIDC: &fakeOIDC{subject: "owner"}, Clock: clock,
+		MailboxAgents: []oauth.MailboxAgent{{Name: "dots", Title: "OpenAI Dots"}, {Name: "grok"}},
+	})
+	srv.RegisterRoutes(f.mux)
+	f.mux.Handle("/mcp", srv.RequireBearer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})))
+	f.box = mailbox.New(mailbox.Config{Store: st, Peers: []mailbox.Peer{{Name: "dots"}, {Name: "grok"}}, Clock: clock})
+	return f
+}
+
+func (f *mbxOAuth) do(r *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, r)
+	return rec
+}
+
+func (f *mbxOAuth) post(path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	return f.do(r)
+}
+
+// login goes to the page that asks the human.
+func (f *mbxOAuth) login(path, client, resource string) (id string, page *httptest.ResponseRecorder) {
+	f.t.Helper()
+	q := url.Values{
+		"response_type": {"code"}, "client_id": {client}, "redirect_uri": {mbxBack}, "state": {"st"},
+		"code_challenge": {pkceS256(mbxVerifier)}, "code_challenge_method": {"S256"},
+	}
+	if resource != "" {
+		q.Set("resource", resource)
+	}
+	rec := f.do(httptest.NewRequest(http.MethodGet, path+"?"+q.Encode(), nil))
+	if rec.Code != http.StatusFound {
+		return "", rec
+	}
+	google, _ := url.Parse(rec.Header().Get("Location"))
+	page = f.do(httptest.NewRequest(http.MethodGet, "/oauth/google/callback?code=g&state="+url.QueryEscape(google.Query().Get("state")), nil))
+	if m := regexp.MustCompile(`name="id" value="([^"]+)"`).FindStringSubmatch(page.Body.String()); m != nil {
+		id = m[1]
+	}
+	return id, page
+}
+
+func (f *mbxOAuth) answer(id string, page *httptest.ResponseRecorder, answer, agent string) url.Values {
+	f.t.Helper()
+	rec := f.post("/oauth/consent", url.Values{"id": {id}, "answer": {answer}, "agent": {agent}}, page.Result().Cookies()...)
+	u, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusFound || !strings.HasPrefix(u.String(), mbxBack) || u.Query().Get("state") != "st" {
+		f.t.Fatalf("%d %s %s", rec.Code, u, rec.Body)
+	}
+	return u.Query()
+}
+
+func (f *mbxOAuth) token(path string, form url.Values) (int, map[string]any) {
+	rec := f.post(path, form)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func (f *mbxOAuth) codeForm(client, code string) url.Values {
+	return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "redirect_uri": {mbxBack}, "code_verifier": {mbxVerifier}}
+}
+
+// opens reports what a token opens.
+func (f *mbxOAuth) opens(token any) (mcp bool, agent string) {
+	r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	r.Header.Set("Authorization", "Bearer "+token.(string))
+	c, ok := f.box.Authenticate(r)
+	if !ok {
+		c.Agent = ""
+	}
+	return f.do(r).Code == http.StatusOK, c.Agent
+}
+
+func TestMailboxOAuth_DiscoveryKeepsTheTwoEntrancesApart(t *testing.T) {
+	f := newMbxOAuth(t)
+	get := func(path string) (m map[string]any) {
+		rec := f.do(httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &m) != nil {
+			t.Fatal(path, rec.Code, rec.Body)
+		}
+		return m
+	}
+	const base = "https://sbc.ts.net"
+	if m := get("/.well-known/oauth-protected-resource/agents/mcp"); m["resource"] != base+"/agents/mcp" || m["authorization_servers"].([]any)[0] != base+"/agents" {
+		t.Fatal(m)
+	}
+	if m := get("/.well-known/oauth-protected-resource/mcp"); m["resource"] != base+"/mcp" || m["authorization_servers"].([]any)[0] != base {
+		t.Fatal(m)
+	}
+	for _, p := range []string{"/.well-known/oauth-authorization-server/agents", "/agents/.well-known/oauth-authorization-server"} {
+		if m := get(p); m["issuer"] != base+"/agents" || m["token_endpoint"] != base+"/agents/token" || m["authorization_endpoint"] != base+"/agents/authorize" {
+			t.Fatal(m)
+		}
+	}
+	if m := get("/.well-known/oauth-authorization-server"); m["issuer"] != base || m["token_endpoint"] != base+"/token" {
+		t.Fatal(m)
+	}
+	if oauth.MailboxChallenge(base+"/") != `Bearer resource_metadata="https://sbc.ts.net/.well-known/oauth-protected-resource/agents/mcp"` {
+		t.Fatal(oauth.MailboxChallenge(base))
+	}
+}
+
+func TestMailboxOAuth_TokenOpensOnlyTheMailbox(t *testing.T) {
+	f := newMbxOAuth(t)
+	for _, c := range []struct{ base, resource string }{
+		{"/agents", ""}, {"/agents", "https://sbc.ts.net/agents/mcp"}, {"", "https://SBC.ts.net/agents/mcp/"},
+	} {
+		client := registerClient(t, f.mux, mbxBack)
+		id, page := f.login(c.base+"/authorize", client, c.resource)
+		if body := page.Body.String(); id == "" || !strings.Contains(body, "chat.example.com") || !strings.Contains(body, "gemini-cli") || strings.Contains(body, "checked") {
+			t.Fatal(body)
+		}
+		csp := page.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "form-action 'self' https://chat.example.com;") || strings.Contains(csp, "unsafe") || page.Header().Get("X-Frame-Options") != "DENY" {
+			t.Fatal(csp)
+		}
+		code := f.answer(id, page, "allow", "dots").Get("code")
+		status, tok := f.token(c.base+"/token", f.codeForm(client, code))
+		if status != http.StatusOK {
+			t.Fatal(tok)
+		}
+		if mcp, agent := f.opens(tok["access_token"]); mcp || agent != "dots" {
+			t.Fatal(c, mcp, agent)
+		}
+		if status, _ := f.token("/token", f.codeForm(client, code)); status != http.StatusBadRequest {
+			t.Fatal("a code works twice")
+		}
+	}
+	// The way to /mcp stays as it was, and the entrance under /agents never leads there.
+	client := registerClient(t, f.mux, mbxBack)
+	if _, rec := f.login("/agents/authorize", client, "https://sbc.ts.net/mcp"); rec.Code != http.StatusBadRequest {
+		t.Fatal(rec.Code)
+	}
+	_, rec := f.login("/authorize", client, "")
+	u, _ := url.Parse(rec.Header().Get("Location"))
+	_, tok := f.token("/token", f.codeForm(client, u.Query().Get("code")))
+	if mcp, agent := f.opens(tok["access_token"]); !mcp || agent != "" {
+		t.Fatal(mcp, agent)
+	}
+}
+
+func TestMailboxOAuth_OnlyTheOwnersAnswerCounts(t *testing.T) {
+	f := newMbxOAuth(t)
+	client := registerClient(t, f.mux, mbxBack)
+	ask := func() (string, *httptest.ResponseRecorder) { return f.login("/agents/authorize", client, "") }
+
+	id, page := ask()
+	if q := f.answer(id, page, "deny", "dots"); q.Get("error") != "access_denied" || q.Get("code") != "" {
+		t.Fatal(q)
+	}
+	for _, agent := range []string{"", "claude", "nobody"} {
+		id, page = ask()
+		if q := f.answer(id, page, "allow", agent); q.Get("error") != "access_denied" {
+			t.Fatal(agent, q)
+		}
+	}
+	form := func(id string) url.Values { return url.Values{"id": {id}, "answer": {"allow"}, "agent": {"dots"}} }
+	id, page = ask()
+	_, other := ask()
+	if rec := f.post("/oauth/consent", form(id)); rec.Code != http.StatusForbidden {
+		t.Fatal("an answer without the cookie:", rec.Code)
+	}
+	if rec := f.post("/oauth/consent", form(id), other.Result().Cookies()...); rec.Code != http.StatusForbidden {
+		t.Fatal("an answer from another browser:", rec.Code)
+	}
+	f.answer(id, page, "allow", "dots")
+	if rec := f.post("/oauth/consent", form(id), page.Result().Cookies()...); rec.Code != http.StatusForbidden {
+		t.Fatal("a second answer:", rec.Code)
+	}
+	id, page = ask()
+	f.now = f.now.Add(11 * time.Minute)
+	if rec := f.post("/oauth/consent", form(id), page.Result().Cookies()...); rec.Code != http.StatusForbidden {
+		t.Fatal("a late answer:", rec.Code)
+	}
+}
+
+func TestMailboxOAuth_TokenChecksAndRevocation(t *testing.T) {
+	f := newMbxOAuth(t)
+	client := registerClient(t, f.mux, mbxBack)
+	code := func() string {
+		id, page := f.login("/agents/authorize", client, "")
+		return f.answer(id, page, "allow", "dots").Get("code")
+	}
+	for name, value := range map[string]string{
+		"code_verifier": strings.Repeat("x", 50), "client_id": "someone", "redirect_uri": "https://evil.example.com/cb", "resource": "https://sbc.ts.net/mcp",
+	} {
+		form := f.codeForm(client, code())
+		form.Set(name, value)
+		if status, out := f.token("/agents/token", form); status != http.StatusBadRequest {
+			t.Fatal(name, out)
+		}
+	}
+	late := f.codeForm(client, code())
+	f.now = f.now.Add(6 * time.Minute)
+	if status, _ := f.token("/agents/token", late); status != http.StatusBadRequest {
+		t.Fatal("a late code works")
+	}
+
+	get := func() map[string]any {
+		_, tok := f.token("/agents/token", f.codeForm(client, code()))
+		return tok
+	}
+	refresh := func(tok any) (int, map[string]any) {
+		return f.token("/agents/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.(string)}, "client_id": {client}})
+	}
+	first := get()
+	f.now = f.now.Add(61 * time.Minute)
+	if _, agent := f.opens(first["access_token"]); agent != "" {
+		t.Fatal("an expired token works")
+	}
+	_, second := refresh(first["refresh_token"])
+	if mcp, agent := f.opens(second["access_token"]); mcp || agent != "dots" {
+		t.Fatal(mcp, agent, second)
+	}
+	if status, _ := refresh(first["refresh_token"]); status != http.StatusBadRequest {
+		t.Fatal("a refresh token works twice")
+	}
+	if _, agent := f.opens(second["access_token"]); agent != "" {
+		t.Fatal("a copied refresh token must end the connection")
+	}
+
+	tok := get()
+	if rec := f.post("/agents/revoke", url.Values{"token": {tok["refresh_token"].(string)}}); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code)
+	}
+	if _, agent := f.opens(tok["access_token"]); agent != "" {
+		t.Fatal("a revoked connection works")
+	}
+	tok = get()
+	conns, err := f.box.Connections(context.Background())
+	if err != nil || len(conns) != 1 || conns[0].ClientName != "gemini-cli" {
+		t.Fatal(conns, err)
+	}
+	if err := f.box.RevokeConnection(context.Background(), conns[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, agent := f.opens(tok["access_token"]); agent != "" {
+		t.Fatal("the human's cut has no effect")
+	}
+}

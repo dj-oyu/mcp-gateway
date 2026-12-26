@@ -233,7 +233,7 @@ func Open(dbPath string) (*Store, error) {
 			return nil, fmt.Errorf("exec %q: %w", p, err)
 		}
 	}
-	if _, err := db.Exec(schemaSQL + attentionSchemaSQL + mailboxSchemaSQL); err != nil {
+	if _, err := db.Exec(schemaSQL + attentionSchemaSQL + mailboxSchemaSQL + mailboxAccessSchemaSQL); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
@@ -278,6 +278,7 @@ func (s *Store) CreateClient(ctx context.Context, c Client) error {
 					SELECT 1 FROM oauth_token_families f
 					WHERE f.client_id = c.client_id AND f.revoked = 0
 				)
+				AND NOT EXISTS (SELECT 1 FROM mbx_connections m WHERE m.client_id = c.client_id)
 				ORDER BY c.created_at ASC
 				LIMIT ?
 			)

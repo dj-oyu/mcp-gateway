@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dj-oyu/mcp-gateway/internal/store"
@@ -41,6 +42,7 @@ type Config struct {
 	AllowedGoogleSub string
 	Store            *store.Store
 	OIDC             OIDCProvider
+	MailboxAgents    []MailboxAgent // whom a connection to /agents/mcp may act as; none: not offered
 	Clock            func() time.Time
 }
 
@@ -53,6 +55,11 @@ type Server struct {
 	uiCallback       http.HandlerFunc
 	registerLimiter  *RateLimiter
 	authorizeLimiter *RateLimiter
+
+	mailboxAgents []MailboxAgent
+	mailboxMu     sync.Mutex
+	consents      map[string]mailboxGrant // by hash of the page's id and its cookie
+	mailboxCodes  map[string]mailboxGrant
 }
 
 // SetUICallback registers a handler for Google OIDC callbacks whose state starts with "ui.".
@@ -88,6 +95,9 @@ func NewServer(cfg Config) *Server {
 		now:              clock,
 		registerLimiter:  NewRateLimiter(10, 30, time.Minute, clock),
 		authorizeLimiter: NewRateLimiter(20, 60, time.Minute, clock),
+		mailboxAgents:    cfg.MailboxAgents,
+		consents:         make(map[string]mailboxGrant),
+		mailboxCodes:     make(map[string]mailboxGrant),
 	}
 }
 
@@ -100,6 +110,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /oauth/google/callback", s.handleGoogleCallback)
 	mux.HandleFunc("POST /token", s.handleToken)
 	mux.HandleFunc("POST /revoke", s.handleRevoke)
+	s.registerMailboxRoutes(mux)
 }
 
 func (s *Server) RequireBearer(next http.Handler) http.Handler {
@@ -139,12 +150,16 @@ func (s *Server) handleProtectedResourceMetadata(w http.ResponseWriter, _ *http.
 }
 
 func (s *Server) handleAuthServerMetadata(w http.ResponseWriter, _ *http.Request) {
+	s.writeAuthServerMetadata(w, s.issuer)
+}
+
+func (s *Server) writeAuthServerMetadata(w http.ResponseWriter, issuer string) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                                s.issuer,
-		"authorization_endpoint":                s.issuer + "/authorize",
-		"token_endpoint":                        s.issuer + "/token",
-		"registration_endpoint":                 s.issuer + "/register",
-		"revocation_endpoint":                   s.issuer + "/revoke",
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/authorize",
+		"token_endpoint":                        issuer + "/token",
+		"registration_endpoint":                 issuer + "/register",
+		"revocation_endpoint":                   issuer + "/revoke",
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":      []string{"S256"},
@@ -214,7 +229,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) { s.authorize(w, r, false) }
+
+// authorize starts a login. onlyMailbox is the entrance under /agents, which never leads to /mcp.
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request, onlyMailbox bool) {
 	if !s.authorizeLimiter.Allow(r) {
 		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "rate limit exceeded")
 		return
@@ -241,7 +259,9 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resource := q.Get("resource")
-	if resource != "" && canonicalResource(resource) != canonicalResource(s.issuer+"/mcp") {
+	if s.isMailboxResource(resource) || onlyMailbox && resource == "" {
+		resource = s.issuer + mailboxPath
+	} else if onlyMailbox || resource != "" && canonicalResource(resource) != canonicalResource(s.issuer+"/mcp") {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "invalid resource indicator")
 		return
 	}
@@ -309,6 +329,11 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.isMailboxResource(authReq.Resource) {
+		s.askConsent(w, r, authReq)
+		return
+	}
+
 	rawCode, err := randomToken(32)
 	if err != nil {
 		redirectError(w, r, authReq.RedirectURI, "server_error", authReq.ClientState)
@@ -329,11 +354,15 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, _ := url.Parse(authReq.RedirectURI)
+	redirectWithCode(w, r, authReq.RedirectURI, rawCode, authReq.ClientState)
+}
+
+func redirectWithCode(w http.ResponseWriter, r *http.Request, redirectURI, code, clientState string) {
+	u, _ := url.Parse(redirectURI)
 	rq := u.Query()
-	rq.Set("code", rawCode)
-	if authReq.ClientState != "" {
-		rq.Set("state", authReq.ClientState)
+	rq.Set("code", code)
+	if clientState != "" {
+		rq.Set("state", clientState)
 	}
 	u.RawQuery = rq.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
@@ -344,10 +373,14 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
 		return
 	}
-	switch r.PostForm.Get("grant_type") {
-	case "authorization_code":
+	switch grant := r.PostForm.Get("grant_type"); {
+	case grant == "authorization_code" && strings.HasPrefix(r.PostForm.Get("code"), mailboxCodePrefix):
+		s.handleMailboxCodeGrant(w, r)
+	case grant == "refresh_token" && strings.HasPrefix(r.PostForm.Get("refresh_token"), mailboxRefreshPrefix):
+		s.handleMailboxRefresh(w, r)
+	case grant == "authorization_code":
 		s.handleAuthCodeGrant(w, r)
-	case "refresh_token":
+	case grant == "refresh_token":
 		s.handleRefreshTokenGrant(w, r)
 	default:
 		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "unsupported grant_type")
@@ -499,7 +532,9 @@ func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawToken := r.PostForm.Get("token")
-	if rawToken != "" {
+	if strings.HasPrefix(rawToken, mailboxAccessPrefix) || strings.HasPrefix(rawToken, mailboxRefreshPrefix) {
+		_ = s.store.DeleteMailboxConnectionByToken(r.Context(), hashToken(rawToken))
+	} else if rawToken != "" {
 		_ = s.store.RevokeToken(r.Context(), hashToken(rawToken))
 	}
 	w.WriteHeader(http.StatusOK)

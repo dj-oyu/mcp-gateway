@@ -81,7 +81,17 @@ func main() {
 		log.Fatalf("google oidc init error: %v", err)
 	}
 
+	peers, pairs, err := mailbox.LoadPeers(cfg.MailboxPeersFile, cfg.MailboxPeers, os.Getenv)
+	if err != nil {
+		log.Fatalf("config error: %v", err)
+	}
+	var mailboxAgents []oauth.MailboxAgent
+	for _, p := range peers {
+		mailboxAgents = append(mailboxAgents, oauth.MailboxAgent{Name: p.Name, Title: p.Title})
+	}
+
 	oauthSrv := oauth.NewServer(oauth.Config{
+		MailboxAgents:    mailboxAgents,
 		IssuerURL:        cfg.IssuerURL,
 		AllowedGoogleSub: cfg.AllowedGoogleSub,
 		Store:            st,
@@ -116,10 +126,6 @@ func main() {
 		StaleAfter:    cfg.AttentionStale,
 	})
 
-	peers, pairs, err := mailbox.LoadPeers(cfg.MailboxPeersFile, cfg.MailboxPeers, os.Getenv)
-	if err != nil {
-		log.Fatalf("config error: %v", err)
-	}
 	box := mailbox.New(mailbox.Config{
 		Store:      st,
 		Peers:      peers,
@@ -202,8 +208,8 @@ func main() {
 	oauthSrv.RegisterRoutes(pubMux)
 	uiSrv.RegisterRoutes(pubMux)
 	pubMux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpSrv)))
-	// Outside agents get in with a key that opens nothing else.
-	pubMux.Handle("/agents/mcp", mcpserver.NewAgentServer(box))
+	// Outside agents get in with a key or an OAuth token that opens nothing else.
+	pubMux.Handle("/agents/mcp", mcpserver.NewAgentServer(box, cfg.IssuerURL))
 	attn.RegisterPublicRoutes(pubMux)
 	pubMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

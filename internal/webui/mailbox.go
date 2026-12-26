@@ -33,6 +33,9 @@ func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/mailbox/keys/{id}/revoke", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RevokeKey(r.Context(), r.PathValue("id"))
 	}))
+	mux.HandleFunc("POST /ui/mailbox/connections/{id}/revoke", s.mailboxAction(func(r *http.Request) error {
+		return s.box.RevokeConnection(r.Context(), r.PathValue("id"))
+	}))
 	mux.HandleFunc("POST /ui/mailbox/stop", s.mailboxAction(func(r *http.Request) error {
 		return s.box.SetStopped(r.Context(), true)
 	}))
@@ -61,10 +64,11 @@ func (s *Server) mailboxAction(do func(*http.Request) error) http.HandlerFunc {
 }
 
 type agentView struct {
-	Name     string
-	Title    string
-	Key      *store.MailboxAgentKey // nil: no key, so no access
-	LastSeen time.Time
+	Name        string
+	Title       string
+	Key         *store.MailboxAgentKey
+	Connections []store.MailboxConnection // made by an OAuth login; with no key and none of these, no access
+	LastSeen    time.Time
 }
 
 type mailboxView struct {
@@ -90,12 +94,22 @@ func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess stor
 		uiError(w, err)
 		return
 	}
+	conns, err := s.box.Connections(ctx)
+	if err != nil {
+		uiError(w, err)
+		return
+	}
 	for _, p := range s.box.Peers() {
 		name := p.Name
 		a := agentView{Name: name, Title: p.Title, LastSeen: s.box.LastSeen(name)}
 		for i := range keys {
 			if keys[i].Agent == name {
 				a.Key = &keys[i]
+			}
+		}
+		for _, c := range conns {
+			if c.Agent == name {
+				a.Connections = append(a.Connections, c)
 			}
 		}
 		v.Agents = append(v.Agents, a)

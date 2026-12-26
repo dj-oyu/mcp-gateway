@@ -82,7 +82,7 @@ func TestDashboard_LinksToTheMailboxOnlyWhenItRuns(t *testing.T) {
 func TestMailboxUI_KeyIsShownOnce(t *testing.T) {
 	f, box := newMailboxUI(t)
 	keyRe := regexp.MustCompile(`mga_[0-9a-f]{64}`)
-	if !strings.Contains(f.get("/ui/mailbox"), "鍵がないため接続できません") {
+	if !strings.Contains(f.get("/ui/mailbox"), "鍵も接続もないため") {
 		t.Fatal("an agent without a key must be shown as such")
 	}
 	rec := f.post("/ui/mailbox/keys", url.Values{"agent": {"muse"}})

@@ -45,7 +45,7 @@ func TestE2E_LettersBetweenAgents(t *testing.T) {
 	mux := http.NewServeMux()
 	oauthSrv.RegisterRoutes(mux)
 	mux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpserver.New(exec))))
-	mux.Handle("/agents/mcp", mcpserver.NewAgentServer(box))
+	mux.Handle("/agents/mcp", mcpserver.NewAgentServer(box, "https://sbc.ts.net"))
 
 	key, err := box.IssueKey(ctx, "muse")
 	if err != nil {
