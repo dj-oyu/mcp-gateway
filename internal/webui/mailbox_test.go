@@ -18,7 +18,7 @@ func newMailboxUI(t *testing.T) (*attUI, *mailbox.Service) {
 	t.Helper()
 	f := newAttUI(t)
 	box := mailbox.New(mailbox.Config{
-		Store: f.st, Peers: []string{"muse"}, ClientName: "claude", TTL: time.Hour, Clock: func() time.Time { return f.now },
+		Store: f.st, Peers: []mailbox.Peer{{Name: "muse"}}, ClientName: "claude", TTL: time.Hour, Clock: func() time.Time { return f.now },
 		Limits: store.MailboxLimits{Lease: time.Minute, MaxReturns: mailbox.MaxReturns, PerConversation: 6, PerHour: 200, PerDay: 200, OpenPerPair: 200},
 	})
 	f.ui.box = box
@@ -128,7 +128,11 @@ func TestMailboxUI_Letters(t *testing.T) {
 	}
 	write(t, box, "muse", "wait", nil)
 	write(t, box, "muse", "reply", map[string]any{"id": id, "body": evil, "outcome": "needs_human"})
-	inOrder(t, f.get(letter), "返事あり", "claude → muse", "muse の返事", "あなたの判断が必要", "まだ読んでいません")
+	inOrder(t, f.get(letter), "答え待ち", "claude → muse", "/cancel", "muse の質問")
+	write(t, box, "claude", "reply", map[string]any{"id": id, "body": evil})
+	write(t, box, "muse", "wait", nil)
+	write(t, box, "muse", "reply", map[string]any{"id": id, "body": evil, "outcome": "failed"})
+	inOrder(t, f.get(letter), "返事あり", "claude → muse", "muse の質問", "claude の質問への答え", "muse の返事", "試したが失敗した", "まだ読んでいません")
 	for _, path := range []string{"/ui/mailbox", letter} {
 		body := f.get(path)
 		if strings.Contains(body, "<script>") || strings.Contains(body, "<img") || !strings.Contains(body, "alert(1)") || strings.Contains(body, " style=") {

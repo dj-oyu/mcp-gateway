@@ -322,7 +322,7 @@
 </section>
 {{end}}{{template "foot" .}}{{end}}
 
-{{define "letter-badge"}}<span class="badge k-{{if eq .State "replied"}}done{{else if eq .State "waiting"}}blocked{{else if eq .State "received"}}running{{else if eq .State "expired"}}failed{{else}}closed{{end}}">{{letterState .State}}</span>{{end}}
+{{define "letter-badge"}}<span class="badge k-{{if .Asks}}blocked{{else if eq .TaskState "FAILED"}}failed{{else if eq .State "replied"}}done{{else if eq .State "waiting"}}blocked{{else if eq .State "received"}}running{{else if eq .State "expired"}}failed{{else}}closed{{end}}">{{if .Asks}}答え待ち{{else}}{{letterState .State}}{{end}}</span>{{end}}
 
 {{define "mailbox"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .View}}
 {{if .NewKey}}<section role="status">
@@ -388,6 +388,11 @@
     <button>取り消す</button>
   </form>{{end}}
 </section>
+{{range .Messages}}<section>
+  <h1>{{.Author}} の{{messageKind .Kind}}</h1>
+  <div class="meta">{{template "time" .At}}</div>
+  <pre>{{.Body}}</pre>
+</section>{{end}}
 {{if eq .State "replied"}}<section>
   <h1>{{.Recipient}} の返事</h1>
   <div class="meta"><b>{{outcome .ReplyOutcome}}</b>　{{template "time" .RepliedAt}}　{{if .ReplyReadAt.IsZero}}{{.Sender}} はまだ読んでいません{{else}}{{.Sender}} が読んだ時刻 {{template "time" .ReplyReadAt}}{{end}}</div>

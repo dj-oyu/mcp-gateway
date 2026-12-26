@@ -38,7 +38,7 @@ func TestE2E_LettersBetweenAgents(t *testing.T) {
 	exec := vfs.New(registry.New(registry.Config{Prober: cli}), dispatcher.New(cli, time.Hour), cli)
 	exec.MountAttention(attention.New(attention.Config{Store: st}))
 	box := mailbox.New(mailbox.Config{
-		Store: st, Peers: []string{"muse"}, ClientName: "claude", TTL: time.Hour,
+		Store: st, Peers: []mailbox.Peer{{Name: "muse"}}, ClientName: "claude", TTL: time.Hour,
 		Limits: store.MailboxLimits{Lease: time.Minute, MaxReturns: mailbox.MaxReturns, PerConversation: 6, PerHour: 30, PerDay: 100, OpenPerPair: 5},
 	})
 	exec.MountMailbox(box)

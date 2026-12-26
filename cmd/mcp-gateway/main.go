@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -115,9 +116,14 @@ func main() {
 		StaleAfter:    cfg.AttentionStale,
 	})
 
+	peers, pairs, err := mailbox.LoadPeers(cfg.MailboxPeersFile, cfg.MailboxPeers, os.Getenv)
+	if err != nil {
+		log.Fatalf("config error: %v", err)
+	}
 	box := mailbox.New(mailbox.Config{
 		Store:      st,
-		Peers:      cfg.MailboxPeers,
+		Peers:      peers,
+		Pairs:      pairs,
 		ClientName: cfg.MailboxClient,
 		TTL:        cfg.MailboxTTL,
 		Limits: store.MailboxLimits{

@@ -17,7 +17,9 @@ var letterStates = map[string]string{
 
 var letterKinds = map[string]string{"request": "依頼", "notice": "お知らせ"}
 
-var replyOutcomes = map[string]string{"done": "できた", "cannot": "できない", "needs_human": "あなたの判断が必要"}
+var replyOutcomes = map[string]string{"done": "できた", "cannot": "できない", "failed": "試したが失敗した", "needs_human": "あなたの判断が必要"}
+
+var messageKinds = map[string]string{"progress": "途中経過", "question": "質問", "answer": "質問への答え"}
 
 func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ui/mailbox", s.signedIn(func(w http.ResponseWriter, r *http.Request, sess store.UISession) {
@@ -60,6 +62,7 @@ func (s *Server) mailboxAction(do func(*http.Request) error) http.HandlerFunc {
 
 type agentView struct {
 	Name     string
+	Title    string
 	Key      *store.MailboxAgentKey // nil: no key, so no access
 	LastSeen time.Time
 }
@@ -87,8 +90,9 @@ func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess stor
 		uiError(w, err)
 		return
 	}
-	for _, name := range s.box.Peers() {
-		a := agentView{Name: name, LastSeen: s.box.LastSeen(name)}
+	for _, p := range s.box.Peers() {
+		name := p.Name
+		a := agentView{Name: name, Title: p.Title, LastSeen: s.box.LastSeen(name)}
 		for i := range keys {
 			if keys[i].Agent == name {
 				a.Key = &keys[i]

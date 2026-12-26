@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -22,11 +23,15 @@ var (
 	ErrMailboxNotRepliable  = errors.New("store: only requests take a reply")
 	ErrMailboxReplied       = errors.New("store: letter already has a different reply")
 	ErrMailboxClosed        = errors.New("store: letter is expired or cancelled")
+	ErrMailboxNotAsking     = errors.New("store: recipient has not asked anything")
 	ErrMailboxAgentKeyTaken = errors.New("store: agent already has an active key")
 )
 
-// mailboxSchemaSQL implements docs/spec/08-agent-mailbox.md §7. A reply lives in the row of its
-// request, so a request cannot have two.
+// mailboxSchemaSQL implements docs/spec/08-agent-mailbox.md §7. The final reply lives in the row of
+// its request, so a request cannot have two. What the two sides write before it is in mbx_messages.
+//
+// A binary from before mbx_messages may run on the same file. So a request that waits for an answer
+// is not a new state, but a received one without a lease, which that binary leaves alone.
 const mailboxSchemaSQL = `
 CREATE TABLE IF NOT EXISTS mbx_letters (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,6 +62,21 @@ CREATE INDEX IF NOT EXISTS mbx_letters_by_conversation ON mbx_letters(conversati
 CREATE INDEX IF NOT EXISTS mbx_letters_by_time ON mbx_letters(created_at);
 CREATE INDEX IF NOT EXISTS mbx_letters_active ON mbx_letters(recipient, state) WHERE state IN ('waiting', 'received');
 CREATE INDEX IF NOT EXISTS mbx_letters_unread_reply ON mbx_letters(sender) WHERE state = 'replied' AND reply_read_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS mbx_messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    letter_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('progress', 'question', 'answer')),
+    body TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    read_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS mbx_messages_by_letter ON mbx_messages(letter_id, seq);
+CREATE INDEX IF NOT EXISTS mbx_messages_by_conversation ON mbx_messages(conversation_id);
+CREATE INDEX IF NOT EXISTS mbx_messages_by_time ON mbx_messages(author, at);
+CREATE INDEX IF NOT EXISTS mbx_messages_unread ON mbx_messages(letter_id) WHERE read_at IS NULL AND kind <> 'progress';
 
 CREATE TABLE IF NOT EXISTS mbx_events (
     recipient TEXT NOT NULL,
@@ -114,6 +134,17 @@ type MailboxLetter struct {
 	ReplyBody      string
 	RepliedAt      time.Time
 	ReplyReadAt    time.Time
+	Messages       []MailboxMessage // only where a single letter is returned
+}
+
+// MailboxMessage is something written on a request between the letter and its final reply.
+type MailboxMessage struct {
+	Seq    int64
+	Author string
+	Kind   string // progress | question (from the recipient) | answer (from the sender)
+	Body   string
+	At     time.Time
+	ReadAt time.Time // zero until the other side took it; unused for progress
 }
 
 // MailboxEvent is one entry of a recipient's "something is new" log. It has the fields of an MCP
@@ -121,12 +152,12 @@ type MailboxLetter struct {
 type MailboxEvent struct {
 	Recipient      string
 	Cursor         int64
-	EventID        string // fixed by the letter and Name, so a repeat is recognizable
+	EventID        string // fixed by what happened, so a repeat is recognizable
 	Name           string // letter.received | letter.replied
 	LetterID       string
 	ConversationID string
 	Sender         string
-	Kind           string // request | notice | reply
+	Kind           string // request | notice | reply | question | answer
 	At             time.Time
 }
 
@@ -156,7 +187,7 @@ type MailboxLimits struct {
 type MailboxCheck struct {
 	Stopped   bool
 	Letters   int            // waiting for this agent
-	Replies   int            // unread replies to this agent's requests
+	Replies   int            // unread replies to, and questions about, this agent's requests
 	BySender  map[string]int // both of the above
 	Cursor    int64          // newest position in the event log
 	Truncated bool           // events after the asked position have been deleted
@@ -175,7 +206,14 @@ const mailboxLetterColumns = `l.letter_id, l.conversation_id, l.sender, l.recipi
 	l.state, l.created_at, l.expires_at, l.received_at, l.lease_until, l.returns, l.closed_at,
 	l.reply_outcome, l.reply_body, l.replied_at, l.reply_read_at,
 	(SELECT COUNT(*) + COUNT(p.replied_at) FROM mbx_letters p
-	 WHERE p.conversation_id = l.conversation_id AND p.seq < l.seq) + 1`
+	 WHERE p.conversation_id = l.conversation_id AND p.seq < l.seq) +
+	(SELECT COUNT(*) FROM mbx_messages m JOIN mbx_letters p ON p.letter_id = m.letter_id
+	 WHERE m.conversation_id = l.conversation_id AND m.kind <> 'progress' AND p.seq < l.seq) + 1`
+
+const unreadQuestionSQL = `SELECT 1 FROM mbx_messages m WHERE m.letter_id = l.letter_id AND m.kind = 'question' AND m.read_at IS NULL`
+
+// asksSQL holds for a request whose recipient waits for an answer.
+const asksSQL = `(l.state = 'received' AND l.kind = 'request' AND l.lease_until IS NULL)`
 
 func scanMailboxLetter(scan func(...any) error) (MailboxLetter, error) {
 	var l MailboxLetter
@@ -204,12 +242,57 @@ func getMailboxLetterTx(ctx context.Context, tx *sql.Tx, id string) (MailboxLett
 	if errors.Is(err, sql.ErrNoRows) {
 		return MailboxLetter{}, ErrNotFound
 	}
+	if err == nil {
+		l.Messages, err = queryMailboxMessages(ctx, tx, id)
+	}
 	return l, err
 }
 
-func queryMailboxLetters(ctx context.Context, q interface {
+type sqlQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, tail string, args ...any) ([]MailboxLetter, error) {
+}
+
+func queryMailboxMessages(ctx context.Context, q sqlQueryer, letterID string) ([]MailboxMessage, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT seq, author, kind, body, at, read_at FROM mbx_messages WHERE letter_id = ? ORDER BY seq`, letterID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []MailboxMessage
+	for rows.Next() {
+		var m MailboxMessage
+		var at int64
+		var read sql.NullInt64
+		if err := rows.Scan(&m.Seq, &m.Author, &m.Kind, &m.Body, &at, &read); err != nil {
+			return nil, err
+		}
+		m.At = time.Unix(at, 0)
+		if read.Valid {
+			m.ReadAt = time.Unix(read.Int64, 0)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func addMailboxMessageTx(ctx context.Context, tx *sql.Tx, l MailboxLetter, author, kind, body string, ts int64) (int64, error) {
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO mbx_messages (letter_id, conversation_id, author, kind, body, at) VALUES (?, ?, ?, ?, ?, ?)`,
+		l.LetterID, l.ConversationID, author, kind, body, ts)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func readMailboxMessagesTx(ctx context.Context, tx *sql.Tx, letterID, kind string, ts int64) error {
+	_, err := tx.ExecContext(ctx,
+		`UPDATE mbx_messages SET read_at = ? WHERE letter_id = ? AND kind = ? AND read_at IS NULL`, ts, letterID, kind)
+	return err
+}
+
+func queryMailboxLetters(ctx context.Context, q sqlQueryer, tail string, args ...any) ([]MailboxLetter, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+mailboxLetterColumns+` FROM mbx_letters l `+tail, args...)
 	if err != nil {
 		return nil, err
@@ -262,7 +345,7 @@ func settleMailboxTx(ctx context.Context, tx *sql.Tx, now time.Time, maxReturns 
 	}
 	for _, l := range due {
 		returns := l.Returns
-		if l.State == "received" && l.LeaseUntil.Unix() <= ts {
+		if l.State == "received" && !l.LeaseUntil.IsZero() && l.LeaseUntil.Unix() <= ts {
 			returns++
 		}
 		dropped := returns > l.Returns && returns >= maxReturns
@@ -301,8 +384,9 @@ func (s *Store) SettleMailbox(ctx context.Context, now time.Time, maxReturns int
 }
 
 // appendMailboxEventTx logs that something is new. It must share the transaction of the change it
-// reports, so neither can exist without the other.
-func appendMailboxEventTx(ctx context.Context, tx *sql.Tx, ev MailboxEvent) (MailboxEvent, error) {
+// reports, so neither can exist without the other. message is what it reports, or 0 for the letter
+// itself and its final reply.
+func appendMailboxEventTx(ctx context.Context, tx *sql.Tx, ev MailboxEvent, message int64) (MailboxEvent, error) {
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO mbx_positions (recipient, last_cursor) VALUES (?, 1)
 		 ON CONFLICT (recipient) DO UPDATE SET last_cursor = last_cursor + 1
@@ -310,6 +394,9 @@ func appendMailboxEventTx(ctx context.Context, tx *sql.Tx, ev MailboxEvent) (Mai
 		return MailboxEvent{}, err
 	}
 	ev.EventID = ev.LetterID + "/" + ev.Name
+	if message != 0 {
+		ev.EventID += "/" + strconv.FormatInt(message, 10)
+	}
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO mbx_events (recipient, cursor, event_id, name, letter_id, conversation_id, sender, kind, at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -327,8 +414,9 @@ func checkMailboxRateTx(ctx context.Context, tx *sql.Tx, sender string, now time
 		var n int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT (SELECT COUNT(*) FROM mbx_letters WHERE sender = ? AND created_at > ?)
-			      + (SELECT COUNT(*) FROM mbx_letters WHERE recipient = ? AND replied_at > ?)`,
-			sender, since, sender, since).Scan(&n); err != nil {
+			      + (SELECT COUNT(*) FROM mbx_letters WHERE recipient = ? AND replied_at > ?)
+			      + (SELECT COUNT(*) FROM mbx_messages WHERE author = ? AND at > ?)`,
+			sender, since, sender, since, sender, since).Scan(&n); err != nil {
 			return err
 		}
 		if n >= w.limit {
@@ -336,6 +424,20 @@ func checkMailboxRateTx(ctx context.Context, tx *sql.Tx, sender string, now time
 		}
 	}
 	return nil
+}
+
+// mailboxConversationUseTx counts the letters, replies, questions and answers of a conversation, plus
+// what its open requests may still need: a final reply each, and an answer where one is asked for.
+// Progress is not counted. It wakes nobody, so it cannot keep two agents talking.
+func mailboxConversationUseTx(ctx context.Context, tx *sql.Tx, conversation string, ts int64) (int, error) {
+	var n int
+	err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) + COUNT(l.replied_at)
+			+ COUNT(*) FILTER (WHERE l.kind = 'request' AND l.state IN ('waiting', 'received') AND l.expires_at > ?2)
+			+ COUNT(*) FILTER (WHERE `+asksSQL+` AND l.expires_at > ?2)
+			+ (SELECT COUNT(*) FROM mbx_messages WHERE conversation_id = ?1 AND kind <> 'progress')
+		 FROM mbx_letters l WHERE l.conversation_id = ?1`, conversation, ts).Scan(&n)
+	return n, err
 }
 
 // SendMailboxLetter stores a letter and its event. Sending the same letter again returns the
@@ -387,23 +489,25 @@ func (s *Store) SendMailboxLetter(ctx context.Context, d MailboxDraft, now time.
 			return fail(err)
 		}
 	} else {
-		var pair, used, reserved int
+		var pair int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FILTER (WHERE (sender = ?1 AND recipient = ?2) OR (sender = ?2 AND recipient = ?1)),
-				COUNT(*) + COUNT(replied_at),
-				COUNT(*) FILTER (WHERE kind = 'request' AND state IN ('waiting', 'received') AND expires_at > ?4)
-			 FROM mbx_letters WHERE conversation_id = ?3`,
-			d.Sender, d.Recipient, d.ConversationID, ts).Scan(&pair, &used, &reserved); err != nil {
+			`SELECT COUNT(*) FROM mbx_letters WHERE conversation_id = ?3
+			 AND ((sender = ?1 AND recipient = ?2) OR (sender = ?2 AND recipient = ?1))`,
+			d.Sender, d.Recipient, d.ConversationID).Scan(&pair); err != nil {
 			return fail(err)
 		}
 		if pair == 0 {
 			return fail(ErrMailboxConversation)
 		}
+		used, err := mailboxConversationUseTx(ctx, tx, d.ConversationID, ts)
+		if err != nil {
+			return fail(err)
+		}
 		need := 1
 		if d.Kind == "request" {
 			need = 2 // its reply must still fit, or the request could never be closed
 		}
-		if used+reserved+need > lim.PerConversation {
+		if used+need > lim.PerConversation {
 			return fail(ErrMailboxHopLimit)
 		}
 	}
@@ -440,7 +544,7 @@ func (s *Store) SendMailboxLetter(ctx context.Context, d MailboxDraft, now time.
 	ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
 		Recipient: d.Recipient, Name: "letter.received", LetterID: id, ConversationID: d.ConversationID,
 		Sender: d.Sender, Kind: d.Kind, At: time.Unix(ts, 0),
-	})
+	}, 0)
 	if err != nil {
 		return fail(err)
 	}
@@ -453,9 +557,9 @@ func (s *Store) SendMailboxLetter(ctx context.Context, d MailboxDraft, now time.
 	return l, ev, true, nil
 }
 
-// TakeMailbox hands the agent the oldest thing it has not seen: a letter addressed to it, or a
-// reply to one of its requests. A request is leased; a notice or a reply is simply read. found is
-// false, and nothing is written, when the box is empty.
+// TakeMailbox hands the agent the oldest thing it has not seen: a letter addressed to it, a reply to
+// one of its requests, or a question about one. A request is leased; anything else is simply read.
+// found is false, and nothing is written, when the box is empty.
 func (s *Store) TakeMailbox(ctx context.Context, agent string, now time.Time, lim MailboxLimits) (l MailboxLetter, found bool, abandoned []MailboxLetter, err error) {
 	ts := now.Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -473,7 +577,9 @@ func (s *Store) TakeMailbox(ctx context.Context, agent string, now time.Time, li
 	}
 	next, err := queryMailboxLetters(ctx, tx, `WHERE (l.recipient = ?1 AND l.state = 'waiting')
 		OR (l.sender = ?1 AND l.state = 'replied' AND l.reply_read_at IS NULL)
-		ORDER BY COALESCE(l.replied_at, l.created_at), l.seq LIMIT 1`, agent)
+		OR (l.sender = ?1 AND `+asksSQL+` AND EXISTS (`+unreadQuestionSQL+`))
+		ORDER BY COALESCE(l.replied_at, (SELECT MAX(m.at) FROM mbx_messages m
+			WHERE m.letter_id = l.letter_id AND m.kind <> 'progress' AND m.read_at IS NULL), l.created_at), l.seq LIMIT 1`, agent)
 	if err != nil {
 		return MailboxLetter{}, false, nil, err
 	}
@@ -487,10 +593,14 @@ func (s *Store) TakeMailbox(ctx context.Context, agent string, now time.Time, li
 	switch {
 	case l.State == "replied":
 		_, err = tx.ExecContext(ctx, `UPDATE mbx_letters SET reply_read_at = ? WHERE letter_id = ?`, ts, l.LetterID)
+	case l.State == "received":
+		err = readMailboxMessagesTx(ctx, tx, l.LetterID, "question", ts)
 	case l.Kind == "request":
-		_, err = tx.ExecContext(ctx,
-			`UPDATE mbx_letters SET state = 'received', received_at = COALESCE(received_at, ?), lease_until = ? WHERE letter_id = ?`,
-			ts, now.Add(lim.Lease).Unix(), l.LetterID)
+		if err = readMailboxMessagesTx(ctx, tx, l.LetterID, "answer", ts); err == nil {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE mbx_letters SET state = 'received', received_at = COALESCE(received_at, ?), lease_until = ? WHERE letter_id = ?`,
+				ts, now.Add(lim.Lease).Unix(), l.LetterID)
+		}
 	default:
 		_, err = tx.ExecContext(ctx,
 			`UPDATE mbx_letters SET state = 'received', received_at = ?, closed_at = ? WHERE letter_id = ?`, ts, ts, l.LetterID)
@@ -507,63 +617,224 @@ func (s *Store) TakeMailbox(ctx context.Context, agent string, now time.Time, li
 	return l, true, abandoned, nil
 }
 
-// ReplyMailboxLetter closes a request with its only reply. Repeating the same reply returns the
-// letter with created = false. Work that outlived its lease may still be answered while the letter
-// is open, because only one agent can have received it.
-func (s *Store) ReplyMailboxLetter(ctx context.Context, agent, letterID, outcome, body string, now time.Time, lim MailboxLimits) (l MailboxLetter, ev MailboxEvent, created bool, err error) {
+// openRequestTx reads a request that the agent received and may still write on. A letter that was
+// already replied to is returned too, because only the caller knows whether this is a repeat.
+func openRequestTx(ctx context.Context, tx *sql.Tx, agent, letterID string, ts int64) (MailboxLetter, error) {
+	l, err := getMailboxLetterTx(ctx, tx, letterID)
+	switch {
+	case err != nil:
+		return MailboxLetter{}, err
+	case l.Recipient != agent:
+		return MailboxLetter{}, ErrNotFound // the letters of others do not exist for this agent
+	case l.Kind != "request":
+		return MailboxLetter{}, ErrMailboxNotRepliable
+	case l.State == "replied":
+		return l, nil
+	case l.State == "expired" || l.State == "cancelled" || l.ExpiresAt.Unix() <= ts:
+		return MailboxLetter{}, ErrMailboxClosed
+	case l.ReceivedAt.IsZero() || l.unreadAnswer():
+		return MailboxLetter{}, ErrMailboxNotReceived
+	}
+	return l, nil
+}
+
+// lastMessage is the newest message, or an empty one.
+func (l MailboxLetter) lastMessage() MailboxMessage {
+	if len(l.Messages) == 0 {
+		return MailboxMessage{}
+	}
+	return l.Messages[len(l.Messages)-1]
+}
+
+func (l MailboxLetter) unreadAnswer() bool {
+	for _, m := range l.Messages {
+		if m.Kind == "answer" && m.ReadAt.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+// mailboxWrite runs one step that writes on a letter: the change and its event are stored together,
+// or neither is. step returns created = false when it changed nothing.
+func (s *Store) mailboxWrite(ctx context.Context, letterID string, step func(tx *sql.Tx) (ev MailboxEvent, created bool, err error)) (l MailboxLetter, ev MailboxEvent, created bool, err error) {
 	fail := func(err error) (MailboxLetter, MailboxEvent, bool, error) {
 		return MailboxLetter{}, MailboxEvent{}, false, err
 	}
-	ts := now.Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fail(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	if err := requireMailboxRunningTx(ctx, tx); err != nil {
 		return fail(err)
 	}
-	l, err = getMailboxLetterTx(ctx, tx, letterID)
-	if err != nil {
-		return fail(err)
-	}
-	switch {
-	case l.Recipient != agent:
-		return fail(ErrNotFound) // the letters of others do not exist for this agent
-	case l.Kind != "request":
-		return fail(ErrMailboxNotRepliable)
-	case l.State == "replied" && l.ReplyBody == body && l.ReplyOutcome == outcome:
-		return l, MailboxEvent{}, false, nil
-	case l.State == "replied":
-		return fail(ErrMailboxReplied)
-	case l.State == "expired" || l.State == "cancelled" || l.ExpiresAt.Unix() <= ts:
-		return fail(ErrMailboxClosed)
-	case l.ReceivedAt.IsZero():
-		return fail(ErrMailboxNotReceived)
-	}
-	if err := checkMailboxRateTx(ctx, tx, agent, now, lim); err != nil {
-		return fail(err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE mbx_letters SET state = 'replied', reply_outcome = ?, reply_body = ?, replied_at = ?, closed_at = ?, lease_until = NULL
-		 WHERE letter_id = ?`, outcome, body, ts, ts, letterID); err != nil {
-		return fail(err)
-	}
-	ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
-		Recipient: l.Sender, Name: "letter.replied", LetterID: letterID, ConversationID: l.ConversationID,
-		Sender: agent, Kind: "reply", At: time.Unix(ts, 0),
-	})
-	if err != nil {
+	if ev, created, err = step(tx); err != nil {
 		return fail(err)
 	}
 	if l, err = getMailboxLetterTx(ctx, tx, letterID); err != nil {
 		return fail(err)
 	}
+	if !created {
+		return l, MailboxEvent{}, false, nil
+	}
 	if err := tx.Commit(); err != nil {
 		return fail(err)
 	}
 	return l, ev, true, nil
+}
+
+// ReplyMailboxLetter closes a request with its only final reply. Repeating the same reply returns
+// the letter with created = false. Work that outlived its lease may still be answered while the
+// letter is open, because only one agent can have received it.
+func (s *Store) ReplyMailboxLetter(ctx context.Context, agent, letterID, outcome, body string, now time.Time, lim MailboxLimits) (MailboxLetter, MailboxEvent, bool, error) {
+	ts := now.Unix()
+	return s.mailboxWrite(ctx, letterID, func(tx *sql.Tx) (ev MailboxEvent, created bool, err error) {
+		l, err := openRequestTx(ctx, tx, agent, letterID, ts)
+		if err != nil {
+			return ev, false, err
+		}
+		if l.State == "replied" {
+			if l.ReplyBody != body || l.ReplyOutcome != outcome {
+				err = ErrMailboxReplied
+			}
+			return ev, false, err
+		}
+		if err := checkMailboxRateTx(ctx, tx, agent, now, lim); err != nil {
+			return ev, false, err
+		}
+		if err := readMailboxMessagesTx(ctx, tx, letterID, "question", ts); err != nil {
+			return ev, false, err // it needs no answer any more
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE mbx_letters SET state = 'replied', reply_outcome = ?, reply_body = ?, replied_at = ?, closed_at = ?, lease_until = NULL
+			 WHERE letter_id = ?`, outcome, body, ts, ts, letterID); err != nil {
+			return ev, false, err
+		}
+		ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
+			Recipient: l.Sender, Name: "letter.replied", LetterID: letterID, ConversationID: l.ConversationID,
+			Sender: agent, Kind: "reply", At: time.Unix(ts, 0),
+		}, 0)
+		return ev, true, err
+	})
+}
+
+// NoteMailboxProgress adds a progress note to a request and leases it anew. It makes no event: the
+// sender sees the note when it looks, and nobody is woken for it.
+func (s *Store) NoteMailboxProgress(ctx context.Context, agent, letterID, body string, now time.Time, lim MailboxLimits) (MailboxLetter, bool, error) {
+	ts := now.Unix()
+	l, _, created, err := s.mailboxWrite(ctx, letterID, func(tx *sql.Tx) (ev MailboxEvent, created bool, err error) {
+		l, err := openRequestTx(ctx, tx, agent, letterID, ts)
+		if err != nil {
+			return ev, false, err
+		}
+		if l.State == "replied" {
+			return ev, false, ErrMailboxReplied
+		}
+		if err := checkMailboxRateTx(ctx, tx, agent, now, lim); err != nil {
+			return ev, false, err
+		}
+		// The recipient went on without the answer, so nothing is asked any more.
+		if err := readMailboxMessagesTx(ctx, tx, letterID, "question", ts); err != nil {
+			return ev, false, err
+		}
+		if _, err := addMailboxMessageTx(ctx, tx, l, agent, "progress", body, ts); err != nil {
+			return ev, false, err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE mbx_letters SET state = 'received', lease_until = ? WHERE letter_id = ?`,
+			now.Add(lim.Lease).Unix(), letterID)
+		return ev, true, err
+	})
+	return l, created, err
+}
+
+// AskMailboxSender keeps a request open and waits, without a lease, for its sender to answer. The
+// letter lives on until expiresAt, because a human may have to be found first.
+func (s *Store) AskMailboxSender(ctx context.Context, agent, letterID, body string, expiresAt, now time.Time, lim MailboxLimits) (MailboxLetter, MailboxEvent, bool, error) {
+	ts := now.Unix()
+	return s.mailboxWrite(ctx, letterID, func(tx *sql.Tx) (ev MailboxEvent, created bool, err error) {
+		l, err := openRequestTx(ctx, tx, agent, letterID, ts)
+		if err != nil {
+			return ev, false, err
+		}
+		if l.State == "replied" {
+			return ev, false, ErrMailboxReplied
+		}
+		if last := l.lastMessage(); l.Asks() && last.Kind == "question" && last.Body == body {
+			return ev, false, nil
+		}
+		used, err := mailboxConversationUseTx(ctx, tx, l.ConversationID, ts)
+		if err != nil {
+			return ev, false, err
+		}
+		need := 2 // the question and its answer
+		if l.Asks() {
+			need = 1 // the place of the answer is kept already
+		}
+		if used+need > lim.PerConversation {
+			return ev, false, ErrMailboxHopLimit
+		}
+		if err := checkMailboxRateTx(ctx, tx, agent, now, lim); err != nil {
+			return ev, false, err
+		}
+		if err := readMailboxMessagesTx(ctx, tx, letterID, "question", ts); err != nil {
+			return ev, false, err // the new question takes the place of an unread one
+		}
+		n, err := addMailboxMessageTx(ctx, tx, l, agent, "question", body, ts)
+		if err != nil {
+			return ev, false, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE mbx_letters SET state = 'received', lease_until = NULL, expires_at = MAX(expires_at, ?) WHERE letter_id = ?`,
+			expiresAt.Unix(), letterID); err != nil {
+			return ev, false, err
+		}
+		ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
+			Recipient: l.Sender, Name: "letter.replied", LetterID: letterID, ConversationID: l.ConversationID,
+			Sender: agent, Kind: "question", At: time.Unix(ts, 0),
+		}, n)
+		return ev, true, err
+	})
+}
+
+// AnswerMailboxQuestion puts a request back into the recipient's box, with the answer it asked for.
+func (s *Store) AnswerMailboxQuestion(ctx context.Context, agent, letterID, body string, expiresAt, now time.Time, lim MailboxLimits) (MailboxLetter, MailboxEvent, bool, error) {
+	ts := now.Unix()
+	return s.mailboxWrite(ctx, letterID, func(tx *sql.Tx) (ev MailboxEvent, created bool, err error) {
+		l, err := getMailboxLetterTx(ctx, tx, letterID)
+		switch last := l.lastMessage(); {
+		case err != nil:
+			return ev, false, err
+		case l.Sender != agent:
+			return ev, false, ErrNotFound
+		case last.Kind == "answer" && last.Body == body:
+			return ev, false, nil
+		case l.State == "expired" || l.State == "cancelled" || l.ExpiresAt.Unix() <= ts:
+			return ev, false, ErrMailboxClosed
+		case !l.Asks():
+			return ev, false, ErrMailboxNotAsking
+		}
+		if err := checkMailboxRateTx(ctx, tx, agent, now, lim); err != nil {
+			return ev, false, err
+		}
+		if err := readMailboxMessagesTx(ctx, tx, letterID, "question", ts); err != nil {
+			return ev, false, err
+		}
+		n, err := addMailboxMessageTx(ctx, tx, l, agent, "answer", body, ts)
+		if err != nil {
+			return ev, false, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE mbx_letters SET state = 'waiting', returns = 0, expires_at = MAX(expires_at, ?) WHERE letter_id = ?`,
+			expiresAt.Unix(), letterID); err != nil {
+			return ev, false, err
+		}
+		ev, err = appendMailboxEventTx(ctx, tx, MailboxEvent{
+			Recipient: l.Recipient, Name: "letter.received", LetterID: letterID, ConversationID: l.ConversationID,
+			Sender: agent, Kind: "answer", At: time.Unix(ts, 0),
+		}, n)
+		return ev, true, err
+	})
 }
 
 // GetMailboxLetter returns a letter the agent wrote or received. An empty agent is the human, who
@@ -577,13 +848,21 @@ func (s *Store) GetMailboxLetter(ctx context.Context, agent, letterID string) (M
 	if len(out) == 0 {
 		return MailboxLetter{}, ErrNotFound
 	}
-	return out[0], nil
+	out[0].Messages, err = queryMailboxMessages(ctx, s.db, letterID)
+	return out[0], err
 }
 
-// MarkMailboxReplyRead records that the sender of the request has seen the reply.
+// MarkMailboxReplyRead records that the sender of the request has seen its reply, or its question.
 func (s *Store) MarkMailboxReplyRead(ctx context.Context, agent, letterID string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE mbx_letters SET reply_read_at = ? WHERE letter_id = ? AND sender = ? AND state = 'replied' AND reply_read_at IS NULL`,
+		now.Unix(), letterID, agent)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE mbx_messages SET read_at = ? WHERE letter_id = ? AND kind = 'question' AND read_at IS NULL
+		 AND EXISTS (SELECT 1 FROM mbx_letters WHERE letter_id = mbx_messages.letter_id AND sender = ?)`,
 		now.Unix(), letterID, agent)
 	return err
 }
@@ -606,6 +885,47 @@ func requireRow(res sql.Result, missing error) error {
 // Open reports whether the letter can still be received or answered.
 func (l MailboxLetter) Open() bool {
 	return l.State == "waiting" || l.State == "received" && l.Kind == "request"
+}
+
+// Asks reports whether the recipient waits for the sender's answer.
+func (l MailboxLetter) Asks() bool {
+	return l.State == "received" && l.Kind == "request" && l.LeaseUntil.IsZero()
+}
+
+// UnreadNews reports whether the sender has something on this letter that it has not read.
+func (l MailboxLetter) UnreadNews() bool {
+	if l.State == "replied" {
+		return l.ReplyReadAt.IsZero()
+	}
+	last := MailboxMessage{}
+	for _, m := range l.Messages {
+		if m.Kind == "question" {
+			last = m
+		}
+	}
+	return l.Asks() && last.Seq != 0 && last.ReadAt.IsZero()
+}
+
+// TaskState is the state of the A2A task that this request corresponds to. A notice is not a task
+// and has none. A lease that ran out does not show: for the sender the work is still going on.
+func (l MailboxLetter) TaskState() string {
+	switch {
+	case l.Kind != "request":
+		return ""
+	case l.Asks():
+		return "INPUT_REQUIRED"
+	case l.State == "waiting" && l.ReceivedAt.IsZero():
+		return "SUBMITTED"
+	case l.State == "waiting" || l.State == "received":
+		return "WORKING"
+	case l.State == "cancelled":
+		return "CANCELED"
+	case l.State == "replied" && l.ReplyOutcome == "done":
+		return "COMPLETED"
+	case l.State == "replied" && l.ReplyOutcome != "failed":
+		return "REJECTED" // cannot, and needs_human from the time when it closed the letter
+	}
+	return "FAILED" // failed or expired
 }
 
 // CancelMailboxLetter withdraws an open letter on behalf of the human.
@@ -638,8 +958,10 @@ func (s *Store) CheckMailbox(ctx context.Context, agent string, after int64, now
 		 WHERE recipient = ?1 AND expires_at > ?2 AND (state = 'waiting' OR (state = 'received' AND lease_until <= ?2))
 		 GROUP BY sender
 		 UNION ALL
-		 SELECT recipient, 1, COUNT(*) FROM mbx_letters
-		 WHERE sender = ?1 AND state = 'replied' AND reply_read_at IS NULL GROUP BY recipient`, agent, now.Unix())
+		 SELECT recipient, 1, COUNT(*) FROM mbx_letters l
+		 WHERE sender = ?1 AND ((state = 'replied' AND reply_read_at IS NULL)
+			OR (`+asksSQL+` AND expires_at > ?2 AND EXISTS (`+unreadQuestionSQL+`)))
+		 GROUP BY recipient`, agent, now.Unix())
 	if err != nil {
 		return MailboxCheck{}, err
 	}
@@ -777,6 +1099,7 @@ func (s *Store) SweepMailbox(ctx context.Context, now time.Time, keep time.Durat
 			COALESCE((SELECT MAX(cursor) FROM mbx_events e WHERE e.recipient = mbx_positions.recipient AND e.at < ?1), 0))
 		 WHERE EXISTS (SELECT 1 FROM mbx_events e WHERE e.recipient = mbx_positions.recipient AND e.at < ?1)`,
 		`DELETE FROM mbx_events WHERE at < ?1`,
+		`DELETE FROM mbx_messages WHERE letter_id IN (SELECT letter_id FROM mbx_letters WHERE closed_at < ?1)`,
 		`DELETE FROM mbx_letters WHERE closed_at < ?1`,
 	} {
 		res, err := tx.ExecContext(ctx, q, before)

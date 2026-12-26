@@ -30,7 +30,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, st: st}
 	f.now.Store(1_800_000_000)
 	f.box = New(Config{
-		Store: st, Peers: []string{"muse", "pi"}, ClientName: "Claude", TTL: 24 * time.Hour,
+		Store: st, Peers: []Peer{{Name: "muse", Title: "Muse"}, {Name: "pi"}}, ClientName: "Claude", TTL: 24 * time.Hour,
 		Limits: store.MailboxLimits{Lease: 15 * time.Minute, MaxReturns: MaxReturns, PerConversation: 6, PerHour: 30, PerDay: 100, OpenPerPair: 5},
 		Clock:  func() time.Time { return time.Unix(f.now.Load(), 0) },
 	})
@@ -57,6 +57,7 @@ type answer struct {
 	Cursor       string
 	Since        *int `json:"events_since_cursor"`
 	Letter       *letterView
+	Agents       []agentView
 	Letters      json.RawMessage // a list, or a number for count_only
 	raw          string
 }
@@ -355,7 +356,7 @@ func TestRevokedKey(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.refused("claude", "send", `{"to":"muse","subject":"s","body":"b"}`, "鍵がない")
+	f.refused("claude", "send", `{"to":"muse","subject":"s","body":"b"}`, "鍵も接続もない")
 	raw, err := f.box.IssueKey(ctx, "muse")
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +374,7 @@ func TestRevokedKey(t *testing.T) {
 		}
 	}
 	// An agent that was taken out of the configuration is locked out, whatever keys are left.
-	f.box.peers = []string{"pi"}
+	f.box.peers = []Peer{{Name: "pi"}}
 	r := httptest.NewRequest("POST", "/agents/mcp", nil)
 	r.Header.Set("Authorization", "Bearer "+raw)
 	if _, ok := f.box.Authenticate(r); ok {

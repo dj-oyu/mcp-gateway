@@ -40,8 +40,9 @@ type Adapter interface {
 
 type Config struct {
 	Store      *store.Store
-	Peers      []string // agents that may exchange letters with Claude, and with nobody else
-	ClientName string   // OAuth clients of /mcp whose name contains this act as Claude
+	Peers      []Peer // the agents besides Claude
+	Pairs      []Pair // who may write to whom, in addition to Claude and each peer both ways
+	ClientName string // OAuth clients of /mcp whose name contains this act as Claude
 	Limits     store.MailboxLimits
 	TTL        time.Duration // longest life of an unanswered letter
 	Adapters   []Adapter     // in addition to the phone
@@ -51,7 +52,8 @@ type Config struct {
 // Service holds the rules of the mailbox.
 type Service struct {
 	store      *store.Store
-	peers      []string
+	peers      []Peer
+	pairs      map[Pair]bool
 	clientName string
 	limits     store.MailboxLimits
 	ttl        time.Duration
@@ -72,8 +74,15 @@ func New(cfg Config) *Service {
 		clock = time.Now
 	}
 	b := board{store: cfg.Store, now: clock}
+	pairs := make(map[Pair]bool)
+	for _, p := range cfg.Peers {
+		pairs[Pair{Claude, p.Name}], pairs[Pair{p.Name, Claude}] = true, true
+	}
+	for _, p := range cfg.Pairs {
+		pairs[p] = true
+	}
 	return &Service{
-		store: cfg.Store, peers: cfg.Peers, clientName: strings.ToLower(cfg.ClientName),
+		store: cfg.Store, peers: cfg.Peers, pairs: pairs, clientName: strings.ToLower(cfg.ClientName),
 		limits: cfg.Limits, ttl: cfg.TTL, board: b, now: clock,
 		adapters: append([]Adapter{b}, cfg.Adapters...),
 		closed:   make(chan struct{}),
@@ -176,9 +185,10 @@ func (s *Service) LastSeen(agent string) time.Time {
 	return s.lastSeen[agent]
 }
 
-// allowed reports whether two agents may exchange letters.
-func (s *Service) allowed(from, to string) bool {
-	return from == Claude && slices.Contains(s.peers, to) || to == Claude && slices.Contains(s.peers, from)
+// reachable reports whether a peer has a way to fetch its letters.
+func (s *Service) reachable(ctx context.Context, peer string) (bool, error) {
+	keys, err := s.store.ListMailboxAgentKeys(ctx)
+	return slices.ContainsFunc(keys, func(k store.MailboxAgentKey) bool { return k.Agent == peer }), err
 }
 
 // callerOnMCP maps a caller of mcp_exec to its agent. Other clients of /mcp, and the OpenAI tunnel,
@@ -212,7 +222,7 @@ func (s *Service) Authenticate(r *http.Request) (string, bool) {
 		}
 		return "", false
 	}
-	return agent, slices.Contains(s.peers, agent)
+	return agent, s.isPeer(agent)
 }
 
 // ---- The human's side (Web UI) ----
@@ -220,11 +230,11 @@ func (s *Service) Authenticate(r *http.Request) (string, bool) {
 // ErrUnknownPeer is returned for an agent that is not in the configuration.
 var ErrUnknownPeer = errors.New("この名前のエージェントは設定にありません")
 
-func (s *Service) Peers() []string { return slices.Clone(s.peers) }
+func (s *Service) Peers() []Peer { return slices.Clone(s.peers) }
 
 // IssueKey creates the key of an agent and returns it for the only time.
 func (s *Service) IssueKey(ctx context.Context, agent string) (string, error) {
-	if !slices.Contains(s.peers, agent) {
+	if !s.isPeer(agent) {
 		return "", ErrUnknownPeer
 	}
 	raw := agentKeyPrefix + randomHex(32)
@@ -273,7 +283,7 @@ func (s *Service) SetStopped(ctx context.Context, stopped bool) error {
 	}
 	s.wake(Claude)
 	for _, p := range s.peers {
-		s.wake(p)
+		s.wake(p.Name)
 	}
 	return nil
 }

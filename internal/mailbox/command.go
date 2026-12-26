@@ -17,7 +17,7 @@ Description: ` + AgentDescription + `
 Usage:
   /mcp/tools/agent send  --to <agent> --subject "<one line>" --body "<text>" [options]
   /mcp/tools/agent wait  [--id <letter>] [--timeout-sec 60] [--count-only]
-  /mcp/tools/agent reply --id <letter> --body "<text>" [--outcome done|cannot|needs_human]
+  /mcp/tools/agent reply --id <letter> --body "<text>" [--outcome done|cannot|failed|working|needs_human]
   /mcp/tools/agent show  [--id <letter>]
 
 send   Leaves a letter and returns its id. The other side looks into its box from time to time.
@@ -27,12 +27,16 @@ send   Leaves a letter and returns its id. The other side looks into its box fro
        --conversation  Continue an earlier conversation.
        --key           Your own id for this letter; sending again with it makes no second letter.
        --expires-in-min  Default and maximum: 1440.
-wait   Takes the oldest new letter or reply. With --id, waits for the reply to that request.
+wait   Takes the oldest new letter, reply or question. With --id, waits for the reply to that request.
        --timeout-sec   0 (default) to 60. No answer yet: look at the same id later.
        --count-only    Only how many are new and from whom. Takes nothing and shows no text.
        --cursor        With --count-only: the cursor of the last check.
-reply  Answers a request you took. One reply per request.
-show   A letter with its state and reply, or the latest letters without their bodies.
+reply  Writes on a request you took. done, cannot and failed close it; there is one final reply.
+       --outcome working      A progress note. Keeps the request yours for 15 more minutes.
+       --outcome needs_human  Asks the other side's user, and keeps the request open for the answer.
+       When the other side asked you: --id of your own request and --body with the user's answer, no
+       --outcome. The same request then goes on.
+show   A letter with its state, notes and reply, or the latest letters and the agents you can write to.
 Every command also takes its fields as --json '{...}'.
 
 Rules:

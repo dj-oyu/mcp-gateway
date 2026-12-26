@@ -45,6 +45,7 @@ type Config struct {
 
 	// Letters between agents, see docs/spec/08-agent-mailbox.md §6.
 	MailboxPeers           []string
+	MailboxPeersFile       string // replaces MailboxPeers, see mailbox.LoadPeers
 	MailboxClient          string
 	MailboxLease           time.Duration
 	MailboxTTL             time.Duration
@@ -81,6 +82,7 @@ func LoadFromEnv() (Config, error) {
 		NtfyToken:           strings.TrimSpace(os.Getenv("GW_NTFY_TOKEN")),
 
 		MailboxClient:          strings.TrimSpace(envOrDefault("GW_MAILBOX_CLIENT", "claude")),
+		MailboxPeersFile:       strings.TrimSpace(os.Getenv("GW_MAILBOX_PEERS_FILE")),
 		MailboxLease:           time.Duration(envIntOrDefault("GW_MAILBOX_LEASE_SEC", 900)) * time.Second,
 		MailboxTTL:             time.Duration(envIntOrDefault("GW_MAILBOX_TTL_HOURS", 24)) * time.Hour,
 		MailboxRetention:       time.Duration(envIntOrDefault("GW_MAILBOX_RETENTION_DAYS", 30)) * 24 * time.Hour,

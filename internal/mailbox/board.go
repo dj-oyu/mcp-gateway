@@ -25,7 +25,7 @@ func (b board) Deliver(ctx context.Context, ev store.MailboxEvent) error {
 	if ev.Recipient != Claude {
 		return nil
 	}
-	what := map[string]string{"request": "依頼", "notice": "お知らせ", "reply": "返事"}[ev.Kind]
+	what := map[string]string{"request": "依頼", "notice": "お知らせ", "reply": "返事", "question": "質問", "answer": "質問への答え"}[ev.Kind]
 	return b.record(ctx, ev.EventID, inboxSource, "エージェントの受信箱", "done",
 		ev.Sender+" から"+what+"が届きました。Claude に「受信箱を見て」と伝えると読みます。", ev.LetterID)
 }

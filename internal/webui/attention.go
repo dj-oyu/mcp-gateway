@@ -39,6 +39,7 @@ var attentionTmpl = template.Must(template.New("attention").Funcs(template.FuncM
 	"letterState": func(v string) string { return letterStates[v] },
 	"letterKind":  func(v string) string { return letterKinds[v] },
 	"outcome":     func(v string) string { return replyOutcomes[v] },
+	"messageKind": func(v string) string { return messageKinds[v] },
 	"letterOpen":  store.MailboxLetter.Open,
 	"iso":         func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"utc":         func(t time.Time) string { return t.UTC().Format("01-02 15:04 UTC") },
