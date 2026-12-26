@@ -36,6 +36,7 @@
   button:hover { background: #30363d; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   input { font: inherit; padding: 8px 10px; min-height: 40px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  input.wide { width: 100%; max-width: 560px; box-sizing: border-box; }
   input[type=checkbox], input[type=radio] { min-height: 0; width: 18px; height: 18px; vertical-align: -3px; }
   pre, code { font-family: Menlo, Consolas, "Cascadia Mono", "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: slashed-zero; } /* zero has a slash or a dot */
   pre.code { font-size: 28px; letter-spacing: .1em; text-align: center; }
@@ -366,6 +367,25 @@
     </form></li>{{end}}{{end}}
   </ul>
   <p class="meta">OAuth でログインするアプリの接続先は {{.Issuer}}/agents/mcp です。鍵は要りません。</p>
+</section>
+<section id="starts">
+  <h1>Webhook で起こすエージェント（Grok Bot など）</h1>
+  <p>手紙が届いたら、ここに登録した URL を呼んで起こします。送るのは手紙の番号と種類だけです。</p>
+  {{if .Starts}}<ul>{{range .Starts}}<li class="entry">
+    <div><b>{{.Agent}}</b>　<code>{{.Host}}</code><div class="meta">登録 {{template "time" .SetAt}}　URL の続きとトークンは表示しません</div></div>
+    <form method="post" action="/ui/mailbox/starts/remove" data-confirm="{{.Agent}} の URL とトークンを削除しますか？{{if .Added}} このエージェントの鍵と接続も消えます。{{end}}">
+      <input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="agent" value="{{.Agent}}">
+      <button>削除</button>
+    </form></li>{{end}}</ul>{{end}}
+  <form method="post" action="/ui/mailbox/starts#starts" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    {{with .StartError}}<p class="problem" role="alert">{{.}}。URL とトークンはもう一度入れてください。</p>{{end}}
+    <p><label>名前<br><input class="wide" name="agent" value="{{or .StartAgent "grok-bot"}}" required maxlength="32" pattern="[a-z][a-z0-9\-]*" title="英小文字で始まる、英小文字と数字と -" autocapitalize="none" autocomplete="off"></label></p>
+    <p><label>Webhook の URL<br><input class="wide" name="url" type="url" required maxlength="2048" placeholder="https://" autocapitalize="none" autocomplete="off" spellcheck="false"></label></p>
+    <p><label>秘密のトークン<br><input class="wide" name="token" type="password" required maxlength="4096" autocomplete="new-password"></label></p>
+    <button>登録する</button>
+    <p class="meta">登録済みの名前で送ると、URL とトークンを差し替えます。新しい名前なら相手として追加します。</p>
+  </form>
 </section>
 {{if or .Hosts .Wakes}}<section>
   <h1>新着の知らせ</h1>

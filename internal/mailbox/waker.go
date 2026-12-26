@@ -71,7 +71,7 @@ func (s *Service) WakeAgents(ctx context.Context) error {
 			}
 		}
 	}
-	for _, p := range s.peers {
+	for _, p := range s.Peers() {
 		if p.Delivery == DeliveryPost {
 			if err := s.startPeer(ctx, p); err != nil {
 				return err

@@ -85,18 +85,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("config error: %v", err)
 	}
-	var mailboxAgents []oauth.MailboxAgent
-	for _, p := range peers {
-		mailboxAgents = append(mailboxAgents, oauth.MailboxAgent{Name: p.Name, Title: p.Title})
-	}
-
-	oauthSrv := oauth.NewServer(oauth.Config{
-		MailboxAgents:    mailboxAgents,
-		IssuerURL:        cfg.IssuerURL,
-		AllowedGoogleSub: cfg.AllowedGoogleSub,
-		Store:            st,
-		OIDC:             googleOIDC,
-	})
 
 	backendClient := mcpclient.New(&http.Client{Timeout: 5 * time.Minute})
 	reg := registry.New(registry.Config{
@@ -141,6 +129,9 @@ func main() {
 			OpenPerPair:     cfg.MailboxOpenRequests,
 		},
 	})
+	if err := box.LoadStarts(ctx); err != nil {
+		log.Fatalf("mailbox: read start URLs: %v", err)
+	}
 	go box.Run(ctx)
 	woken := make(chan struct{})
 	go func() {
@@ -152,6 +143,20 @@ func main() {
 		stop()
 		<-woken
 	}()
+
+	oauthSrv := oauth.NewServer(oauth.Config{
+		MailboxAgents: func() []oauth.MailboxAgent {
+			var out []oauth.MailboxAgent
+			for _, p := range box.Peers() {
+				out = append(out, oauth.MailboxAgent{Name: p.Name, Title: p.Title})
+			}
+			return out
+		},
+		IssuerURL:        cfg.IssuerURL,
+		AllowedGoogleSub: cfg.AllowedGoogleSub,
+		Store:            st,
+		OIDC:             googleOIDC,
+	})
 
 	setupSvc := setup.New(setup.Config{GatewayURL: cfg.InternalURL, InternalToken: cfg.InternalToken, Dir: cfg.SetupDir})
 

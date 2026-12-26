@@ -48,6 +48,10 @@ func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/mailbox/connections/{id}/revoke", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RevokeConnection(r.Context(), r.PathValue("id"))
 	}))
+	mux.HandleFunc("POST /ui/mailbox/starts", s.handleStartSet)
+	mux.HandleFunc("POST /ui/mailbox/starts/remove", s.mailboxAction(func(r *http.Request) error {
+		return s.box.RemoveStart(r.Context(), r.PostFormValue("agent"))
+	}))
 	for path, allowed := range map[string]bool{"allow": true, "remove": false} {
 		mux.HandleFunc("POST /ui/mailbox/hosts/"+path, s.mailboxAction(func(r *http.Request) error {
 			return s.box.SetCallbackHost(r.Context(), r.PostFormValue("agent"), r.PostFormValue("host"), allowed)
@@ -105,6 +109,9 @@ type mailboxView struct {
 	LettersAreMore bool
 	Hosts          []hostView
 	Wakes          []store.MailboxWake
+	Starts         []mailbox.Start
+	StartAgent     string // what was typed into a form that was refused; never the URL or the token
+	StartError     string
 }
 
 func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess store.UISession, status int, v mailboxView) {
@@ -170,6 +177,10 @@ func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess stor
 		uiError(w, err)
 		return
 	}
+	if v.Starts, err = s.box.Starts(ctx); err != nil {
+		uiError(w, err)
+		return
+	}
 	v.Issuer = s.issuer
 	render(w, sess, status, "mailbox", "受信箱", v)
 }
@@ -194,6 +205,25 @@ func (s *Server) handleAgentKeyIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderMailbox(w, r, sess, status, v)
+}
+
+// handleStartSet registers or replaces a start URL. Neither the URL nor the token is ever sent back.
+func (s *Server) handleStartSet(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.authorizePost(w, r)
+	if !ok {
+		return
+	}
+	agent := r.PostFormValue("agent")
+	err := s.box.SetStart(r.Context(), agent, r.PostFormValue("url"), r.PostFormValue("token"))
+	var wrong mailbox.StartError
+	switch {
+	case err == nil:
+		http.Redirect(w, r, "/ui/mailbox#starts", http.StatusSeeOther)
+	case errors.As(err, &wrong):
+		s.renderMailbox(w, r, sess, http.StatusBadRequest, mailboxView{StartAgent: agent, StartError: wrong.Error()})
+	default:
+		uiError(w, err)
+	}
 }
 
 func (s *Server) handleLetter(w http.ResponseWriter, r *http.Request, sess store.UISession) {

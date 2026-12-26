@@ -70,6 +70,13 @@ CREATE TABLE IF NOT EXISTS mbx_wakes (
     outcome TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mbx_wakes_by_agent ON mbx_wakes(agent, at);
+
+CREATE TABLE IF NOT EXISTS mbx_starts (
+    agent TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    token TEXT NOT NULL,
+    set_at INTEGER NOT NULL
+);
 `
 
 // MailboxConnection is the permission of one OAuth client to act as one agent at the mailbox.
@@ -538,6 +545,71 @@ func (s *Store) DeleteMailboxSubscription(ctx context.Context, id string) error 
 		return err
 	}
 	return requireRow(res, ErrNotFound)
+}
+
+// ---- Start URLs ----
+
+// MailboxStart is how to start an agent, as the human entered it in the Web UI.
+type MailboxStart struct {
+	Agent string
+	URL   string // secret, never shown or logged
+	Token string // secret, never shown or logged. Kept as it is, because every call sends it.
+	SetAt time.Time
+}
+
+// PutMailboxStart creates or replaces the start URL of an agent.
+func (s *Store) PutMailboxStart(ctx context.Context, m MailboxStart) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO mbx_starts (agent, url, token, set_at) VALUES (?, ?, ?, ?)`,
+		m.Agent, m.URL, m.Token, m.SetAt.Unix())
+	return err
+}
+
+func (s *Store) ListMailboxStarts(ctx context.Context) ([]MailboxStart, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT agent, url, token, set_at FROM mbx_starts ORDER BY agent`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []MailboxStart
+	for rows.Next() {
+		var m MailboxStart
+		var at int64
+		if err := rows.Scan(&m.Agent, &m.URL, &m.Token, &at); err != nil {
+			return nil, err
+		}
+		m.SetAt = time.Unix(at, 0)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// DeleteMailboxStart forgets the start URL of an agent. With access it also ends the key and the
+// connections of the agent, so that they do not come back with a later agent of the same name.
+func (s *Store) DeleteMailboxStart(ctx context.Context, agent string, access bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM mbx_starts WHERE agent = ?`, agent)
+	if err != nil {
+		return err
+	}
+	if err := requireRow(res, ErrNotFound); err != nil {
+		return err
+	}
+	if access {
+		for _, q := range []string{
+			`UPDATE mbx_agent_keys SET revoked = 1 WHERE agent = ?`,
+			`DELETE FROM mbx_connection_tokens WHERE conn_id IN (SELECT conn_id FROM mbx_connections WHERE agent = ?)`,
+			`DELETE FROM mbx_connections WHERE agent = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, agent); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // ---- The record of wakes ----

@@ -55,8 +55,11 @@ type Config struct {
 // Service holds the rules of the mailbox.
 type Service struct {
 	store      *store.Store
+	rosterMu   sync.RWMutex // for peers and pairs. The slice is replaced, never changed.
 	peers      []Peer
 	pairs      map[Pair]bool
+	fixed      []Peer // peers as the configuration has them
+	fixedPairs []Pair
 	clientName string
 	limits     store.MailboxLimits
 	ttl        time.Duration
@@ -74,6 +77,7 @@ type Service struct {
 	out         outbound
 	kicked      chan struct{} // something may be due for RunWaker
 	subscribing sync.Mutex
+	starting    sync.Mutex    // one change of the start URLs at a time
 	heartbeat   time.Duration // tests only
 }
 
@@ -83,19 +87,12 @@ func New(cfg Config) *Service {
 		clock = time.Now
 	}
 	b := board{store: cfg.Store, now: clock}
-	pairs := make(map[Pair]bool)
-	for _, p := range cfg.Peers {
-		pairs[Pair{Claude, p.Name}], pairs[Pair{p.Name, Claude}] = true, true
-	}
-	for _, p := range cfg.Pairs {
-		pairs[p] = true
-	}
 	out := newOutbound()
 	if cfg.Client != nil {
 		out.client = cfg.Client
 	}
-	return &Service{
-		store: cfg.Store, peers: cfg.Peers, pairs: pairs, clientName: strings.ToLower(cfg.ClientName),
+	s := &Service{
+		store: cfg.Store, fixed: cfg.Peers, fixedPairs: cfg.Pairs, clientName: strings.ToLower(cfg.ClientName),
 		limits: cfg.Limits, ttl: cfg.TTL, board: b, now: clock,
 		adapters: append([]Adapter{b}, cfg.Adapters...),
 		closed:   make(chan struct{}),
@@ -106,6 +103,8 @@ func New(cfg Config) *Service {
 		out:      out,
 		kicked:   make(chan struct{}, 1),
 	}
+	s.setStarts(nil)
+	return s
 }
 
 // Run gives letters back when their lease runs out, until ctx ends. Then it ends the long polls,
@@ -267,8 +266,6 @@ func (s *Service) Authenticate(r *http.Request) (Caller, bool) {
 // ErrUnknownPeer is returned for an agent that is not in the configuration.
 var ErrUnknownPeer = errors.New("この名前のエージェントは設定にありません")
 
-func (s *Service) Peers() []Peer { return slices.Clone(s.peers) }
-
 // IssueKey creates the key of an agent and returns it for the only time.
 func (s *Service) IssueKey(ctx context.Context, agent string) (string, error) {
 	if !s.isPeer(agent) {
@@ -328,7 +325,7 @@ func (s *Service) SetStopped(ctx context.Context, stopped bool) error {
 		return err
 	}
 	s.wake(Claude)
-	for _, p := range s.peers {
+	for _, p := range s.Peers() {
 		s.wake(p.Name)
 	}
 	return nil

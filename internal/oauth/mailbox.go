@@ -47,7 +47,7 @@ var consentHTML string
 var consentTmpl = template.Must(template.New("consent").Parse(consentHTML))
 
 func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
-	if len(s.mailboxAgents) == 0 {
+	if s.mailboxAgents == nil {
 		return
 	}
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource"+mailboxPath, func(w http.ResponseWriter, _ *http.Request) {
@@ -76,7 +76,7 @@ func MailboxChallenge(issuer string) string {
 }
 
 func (s *Server) isMailboxResource(resource string) bool {
-	return resource != "" && len(s.mailboxAgents) > 0 && canonicalResource(resource) == canonicalResource(s.issuer+mailboxPath)
+	return resource != "" && s.mailboxAgents != nil && canonicalResource(resource) == canonicalResource(s.issuer+mailboxPath)
 }
 
 // putGrant drops what ran out, and refuses when too many wait.
@@ -134,7 +134,7 @@ func (s *Server) askConsent(w http.ResponseWriter, r *http.Request, req store.Au
 	h.Set("Content-Security-Policy", fmt.Sprintf(
 		"default-src 'none'; style-src 'nonce-%s'; form-action 'self' %s://%s; base-uri 'none'; frame-ancestors 'none'", nonce, back.Scheme, back.Host))
 	_ = consentTmpl.Execute(w, map[string]any{
-		"Nonce": nonce, "ID": id, "Client": client.ClientName, "Host": back.Host, "Agents": s.mailboxAgents,
+		"Nonce": nonce, "ID": id, "Client": client.ClientName, "Host": back.Host, "Agents": s.mailboxAgents(),
 	})
 }
 
@@ -167,7 +167,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) isMailboxAgent(name string) bool {
-	for _, a := range s.mailboxAgents {
+	for _, a := range s.mailboxAgents() {
 		if a.Name == name {
 			return true
 		}

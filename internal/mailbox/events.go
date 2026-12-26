@@ -80,7 +80,7 @@ func (s *Service) EventTypes(agent string) []map[string]any {
 }
 
 func (s *Service) peer(name string) Peer {
-	for _, p := range s.peers {
+	for _, p := range s.Peers() {
 		if p.Name == name {
 			return p
 		}

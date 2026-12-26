@@ -42,7 +42,7 @@ type Config struct {
 	AllowedGoogleSub string
 	Store            *store.Store
 	OIDC             OIDCProvider
-	MailboxAgents    []MailboxAgent // whom a connection to /agents/mcp may act as; none: not offered
+	MailboxAgents    func() []MailboxAgent // whom a connection to /agents/mcp may act as; none: not offered
 	Clock            func() time.Time
 }
 
@@ -56,7 +56,7 @@ type Server struct {
 	registerLimiter  *RateLimiter
 	authorizeLimiter *RateLimiter
 
-	mailboxAgents []MailboxAgent
+	mailboxAgents func() []MailboxAgent
 	mailboxMu     sync.Mutex
 	consents      map[string]mailboxGrant // by hash of the page's id and its cookie
 	mailboxCodes  map[string]mailboxGrant

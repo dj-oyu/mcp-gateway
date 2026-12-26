@@ -41,7 +41,9 @@ func newMbxOAuth(t *testing.T) *mbxOAuth {
 	clock := func() time.Time { return f.now }
 	srv := oauth.NewServer(oauth.Config{
 		IssuerURL: "https://sbc.ts.net", AllowedGoogleSub: "owner", Store: st, OIDC: &fakeOIDC{subject: "owner"}, Clock: clock,
-		MailboxAgents: []oauth.MailboxAgent{{Name: "dots", Title: "OpenAI Dots"}, {Name: "grok"}},
+		MailboxAgents: func() []oauth.MailboxAgent {
+			return []oauth.MailboxAgent{{Name: "dots", Title: "OpenAI Dots"}, {Name: "grok"}}
+		},
 	})
 	srv.RegisterRoutes(f.mux)
 	f.mux.Handle("/mcp", srv.RequireBearer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})))

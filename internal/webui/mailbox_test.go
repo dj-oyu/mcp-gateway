@@ -50,7 +50,7 @@ func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, _ := box.Keys(context.Background())
-	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/hosts/allow", "/ui/mailbox/hosts/remove", "/ui/mailbox/letters/" + id + "/cancel"} {
+	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/hosts/allow", "/ui/mailbox/hosts/remove", "/ui/mailbox/starts", "/ui/mailbox/starts/remove", "/ui/mailbox/letters/" + id + "/cancel"} {
 		form := url.Values{"csrf_token": {testCSRF}, "agent": {"muse"}}
 		if rec := f.do("POST", path, form, false); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s without session = %d", path, rec.Code)
@@ -213,5 +213,79 @@ func TestMailboxUI_HostsAndWakes(t *testing.T) {
 	}
 	if rec := f.post("/ui/mailbox/hosts/allow", host); rec.Code != http.StatusNotFound {
 		t.Fatalf("a host nobody asked for = %d", rec.Code)
+	}
+}
+
+func TestMailboxUI_StartURL(t *testing.T) {
+	f, box := newMailboxUI(t)
+	ctx := context.Background()
+	form := func(agent, address, token string) url.Values {
+		return url.Values{"agent": {agent}, "url": {address}, "token": {token}}
+	}
+	delivery := func(agent string) (p mailbox.Peer) {
+		for _, p = range box.Peers() {
+			if p.Name == agent {
+				return p
+			}
+		}
+		return mailbox.Peer{}
+	}
+	inOrder(t, f.get("/ui/mailbox"), "Webhook で起こすエージェント", `value="grok-bot"`, `type="password"`, "登録する")
+
+	const address, token = "https://hooks.example.com/start/PRIVATE", "PRIVATE-token"
+	for name, bad := range map[string]url.Values{
+		"claude": form("claude", address, token), "name": form("Grok Bot", address, token), "http": form("grok-bot", "http://hooks.example.com/PRIVATE", token),
+		"no token": form("grok-bot", address, " "), "two lines": form("grok-bot", address, "PRIVATE\nx"),
+	} {
+		rec := f.post("/ui/mailbox/starts", bad)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "もう一度入れてください") || strings.Contains(rec.Body.String(), "PRIVATE") {
+			t.Fatalf("%s = %d\n%s", name, rec.Code, rec.Body)
+		}
+	}
+	if len(box.Peers()) != 1 {
+		t.Fatal("a refused entry added an agent")
+	}
+
+	if rec := f.post("/ui/mailbox/starts", form("grok-bot", address, "Bearer "+token)); rec.Code != http.StatusSeeOther {
+		t.Fatalf("register = %d\n%s", rec.Code, rec.Body)
+	}
+	if p := delivery("grok-bot"); p.Delivery != mailbox.DeliveryPost || p.WakeURL != address || p.WakeKey != token || p.WakePerDay == 0 {
+		t.Fatal("the agent is not registered as entered")
+	}
+	page := f.get("/ui/mailbox")
+	inOrder(t, page, "<b>grok-bot</b>", "起動用の URL に知らせます", "hooks.example.com", "削除")
+	if strings.Contains(page, "PRIVATE") {
+		t.Fatal("the URL or the token is on the screen")
+	}
+	if _, err := box.IssueKey(ctx, "grok-bot"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, box, "claude", "send", map[string]any{"to": "grok-bot", "subject": "s", "body": "b"})
+
+	// Replaced, and still there after a restart.
+	if rec := f.post("/ui/mailbox/starts", form("grok-bot", address+"/2", "second")); rec.Code != http.StatusSeeOther {
+		t.Fatal(rec.Code)
+	}
+	again := mailbox.New(mailbox.Config{Store: f.st, Peers: []mailbox.Peer{{Name: "muse"}}})
+	if err := again.LoadStarts(ctx); err != nil || len(again.Peers()) != 2 || again.Peers()[1].WakeKey != "second" || delivery("grok-bot").WakeURL != address+"/2" {
+		t.Fatalf("after the change: %v", err)
+	}
+
+	// Removing it ends the agent and its access. An agent of the configuration only loses the URL.
+	if _, err := box.IssueKey(ctx, "muse"); err != nil {
+		t.Fatal(err)
+	}
+	f.post("/ui/mailbox/starts", form("muse", address, token))
+	for _, agent := range []string{"grok-bot", "muse"} {
+		if rec := f.post("/ui/mailbox/starts/remove", url.Values{"agent": {agent}}); rec.Code != http.StatusSeeOther {
+			t.Fatal(rec.Code)
+		}
+	}
+	keys, _ := box.Keys(ctx)
+	if len(box.Peers()) != 1 || delivery("muse").WakeKey != "" || len(keys) != 1 || keys[0].Agent != "muse" {
+		t.Fatalf("after the removal: %d agents, %d keys", len(box.Peers()), len(keys))
+	}
+	if rec := f.post("/ui/mailbox/starts/remove", url.Values{"agent": {"grok-bot"}}); rec.Code != http.StatusNotFound {
+		t.Fatal(rec.Code)
 	}
 }

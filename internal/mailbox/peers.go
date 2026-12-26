@@ -28,10 +28,21 @@ const (
 // Pair allows one agent to start a letter to another. The reply needs no pair of its own.
 type Pair struct{ From, To string }
 
-func (s *Service) allowed(from, to string) bool { return from != to && s.pairs[Pair{from, to}] }
+func (s *Service) allowed(from, to string) bool {
+	s.rosterMu.RLock()
+	defer s.rosterMu.RUnlock()
+	return from != to && s.pairs[Pair{from, to}]
+}
+
+// Peers lists the agents besides Claude. Callers must not change the slice.
+func (s *Service) Peers() []Peer {
+	s.rosterMu.RLock()
+	defer s.rosterMu.RUnlock()
+	return s.peers
+}
 
 func (s *Service) isPeer(name string) bool {
-	return slices.ContainsFunc(s.peers, func(p Peer) bool { return p.Name == name })
+	return slices.ContainsFunc(s.Peers(), func(p Peer) bool { return p.Name == name })
 }
 
 // recipientsOf lists whom an agent may write to.
@@ -40,7 +51,7 @@ func (s *Service) recipientsOf(agent string) []string {
 	if s.allowed(agent, Claude) {
 		out = append(out, Claude)
 	}
-	for _, p := range s.peers {
+	for _, p := range s.Peers() {
 		if s.allowed(agent, p.Name) {
 			out = append(out, p.Name)
 		}
@@ -60,7 +71,7 @@ func (s *Service) agentsFor(agent string) []agentView {
 	out := []agentView{}
 	for _, name := range s.recipientsOf(agent) {
 		v := agentView{Name: name}
-		for _, p := range s.peers {
+		for _, p := range s.Peers() {
 			if p.Name == name {
 				v = agentView{p.Name, p.Title, p.Description, p.Skills}
 			}

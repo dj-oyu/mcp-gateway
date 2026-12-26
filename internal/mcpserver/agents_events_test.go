@@ -47,7 +47,7 @@ func newAgentsGateway(t *testing.T, client *http.Client, peers ...mailbox.Peer) 
 	}
 	g := &agentsGateway{t: t, mux: http.NewServeMux()}
 	oauthSrv := oauth.NewServer(oauth.Config{
-		IssuerURL: issuer, AllowedGoogleSub: "owner-sub", Store: st, OIDC: &stubOIDC{sub: "owner-sub"}, MailboxAgents: agents,
+		IssuerURL: issuer, AllowedGoogleSub: "owner-sub", Store: st, OIDC: &stubOIDC{sub: "owner-sub"}, MailboxAgents: func() []oauth.MailboxAgent { return agents },
 	})
 	oauthSrv.RegisterRoutes(g.mux)
 	g.box = mailbox.New(mailbox.Config{
