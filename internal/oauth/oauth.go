@@ -306,7 +306,7 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 
 	authReq, err := s.store.ConsumeAuthRequest(r.Context(), internalState, s.now())
 	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid or expired state")
+		writeNotice(w, http.StatusBadRequest, noticeLogin)
 		return
 	}
 	if q.Get("error") != "" || googleCode == "" {
@@ -358,6 +358,10 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func redirectWithCode(w http.ResponseWriter, r *http.Request, redirectURI, code, clientState string) {
+	http.Redirect(w, r, codeURL(redirectURI, code, clientState), http.StatusFound)
+}
+
+func codeURL(redirectURI, code, clientState string) string {
 	u, _ := url.Parse(redirectURI)
 	rq := u.Query()
 	rq.Set("code", code)
@@ -365,7 +369,7 @@ func redirectWithCode(w http.ResponseWriter, r *http.Request, redirectURI, code,
 		rq.Set("state", clientState)
 	}
 	u.RawQuery = rq.Encode()
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	return u.String()
 }
 
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
@@ -594,6 +598,10 @@ func isValidRedirectURI(raw string) bool {
 }
 
 func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, errCode, clientState string) {
+	http.Redirect(w, r, errorURL(redirectURI, errCode, clientState), http.StatusFound)
+}
+
+func errorURL(redirectURI, errCode, clientState string) string {
 	u, _ := url.Parse(redirectURI)
 	q := u.Query()
 	q.Set("error", errCode)
@@ -601,7 +609,7 @@ func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, errCode,
 		q.Set("state", clientState)
 	}
 	u.RawQuery = q.Encode()
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	return u.String()
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

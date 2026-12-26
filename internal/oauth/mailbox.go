@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,7 +26,7 @@ const (
 	mailboxAccessPrefix  = "mgc_" // internal/mailbox looks for it
 	mailboxRefreshPrefix = "mgr_"
 
-	consentCookie = "mailbox_consent"
+	consentCookie = "mailbox_consent_" // and a part that differs per page, so that two open pages both work
 	maxConsents   = 50
 )
 
@@ -39,12 +40,71 @@ type mailboxGrant struct {
 	clientName string
 	agent      string
 	expires    time.Time
+	back, code string // once the human answered: where the browser goes, and the code it brings along
 }
 
 //go:embed consent.html
 var consentHTML string
 
 var consentTmpl = template.Must(template.New("consent").Parse(consentHTML))
+
+// notice is a page that ends the human's part. Whoever sees it sits at a browser, so it is not the
+// JSON that clients get.
+type notice struct {
+	Title, Text string
+	Steps       []string
+	Back, Host  string // where the browser goes on by itself, and with a press if it does not
+	Nonce       string
+}
+
+var (
+	noticeNoCookie = notice{
+		Title: "許可を受け取れませんでした",
+		Text:  "許可の画面を開いたブラウザの印（Cookie）が届きませんでした。この操作では、何もつながっていません。",
+		Steps: []string{
+			"この画面を閉じ、つなぎたいアプリに戻って、接続を最初から始めてください。",
+			"また同じ表示になるときは、アプリの中の画面ではなく、Safari や Chrome で開いてください。Cookie を止める設定やシークレットモードも外してください。",
+			"それでもつながらないときは、受信箱の「相手と設定」で鍵を発行し、アプリに登録してください。",
+		},
+	}
+	noticeExpired = notice{
+		Title: "この画面は期限が切れています",
+		Text:  "許可の画面は 10 分で使えなくなります。gateway を入れ替えたときも使えなくなります。",
+		Steps: []string{"この画面を閉じ、つなぎたいアプリに戻って、接続を最初から始めてください。"},
+	}
+	noticeUsed = notice{
+		Title: "この許可は受け取り済みです",
+		Text:  "アプリは接続用の番号を受け取りました。この画面は閉じて、アプリに戻ってください。",
+	}
+	noticeLogin = notice{
+		Title: "このログインの続きは使えません",
+		Text:  "一度使ったか、始めてから 10 分が過ぎています。",
+		Steps: []string{"この画面を閉じ、つなぎたいアプリに戻って、接続を最初から始めてください。"},
+	}
+)
+
+func writeNotice(w http.ResponseWriter, status int, n notice) {
+	n.Nonce = rand.Text()
+	setPageHeaders(w, n.Nonce, "'none'")
+	if n.Back != "" {
+		// Not a redirect: Chrome and Safari hold every redirect after a form to form-action, also those
+		// that the client's own page adds, and then nothing happens on the screen.
+		w.Header().Set("Refresh", "0;url="+n.Back)
+	}
+	w.WriteHeader(status)
+	_ = consentTmpl.ExecuteTemplate(w, "notice", n)
+}
+
+func setPageHeaders(w http.ResponseWriter, nonce, formAction string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", fmt.Sprintf(
+		"default-src 'none'; style-src 'nonce-%s'; form-action %s; base-uri 'none'; frame-ancestors 'none'", nonce, formAction))
+}
 
 func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
 	if s.mailboxAgents == nil {
@@ -83,6 +143,10 @@ func (s *Server) isMailboxResource(resource string) bool {
 func (s *Server) putGrant(m map[string]mailboxGrant, id string, g mailboxGrant) bool {
 	s.mailboxMu.Lock()
 	defer s.mailboxMu.Unlock()
+	return s.putGrantLocked(m, id, g)
+}
+
+func (s *Server) putGrantLocked(m map[string]mailboxGrant, id string, g mailboxGrant) bool {
 	now := s.now()
 	for k, v := range m {
 		if !now.Before(v.expires) {
@@ -118,52 +182,82 @@ func (s *Server) askConsent(w http.ResponseWriter, r *http.Request, req store.Au
 		redirectError(w, r, req.RedirectURI, "temporarily_unavailable", req.ClientState)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: consentCookie, Value: secret, Path: "/oauth/consent", MaxAge: int(authRequestTTL.Seconds()),
-		HttpOnly: true, Secure: strings.HasPrefix(s.issuer, "https://"), SameSite: http.SameSiteStrictMode,
-	})
+	cookie := &http.Cookie{
+		Name: consentCookieName(id), Value: secret, Path: "/oauth/consent", MaxAge: int(authRequestTTL.Seconds()),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	}
+	if strings.HasPrefix(s.issuer, "https://") {
+		// The page's own form counts as cross-site where an app opens the page in a sandboxed window.
+		// A forged form gains nothing from None: it lacks the id, which only this page holds.
+		cookie.Secure, cookie.SameSite = true, http.SameSiteNoneMode
+	}
+	http.SetCookie(w, cookie)
 	back, _ := url.Parse(req.RedirectURI)
 	nonce := rand.Text()
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("X-Content-Type-Options", "nosniff")
-	// Browsers apply form-action to the redirect that follows the form, too.
-	h.Set("Content-Security-Policy", fmt.Sprintf(
-		"default-src 'none'; style-src 'nonce-%s'; form-action 'self' %s://%s; base-uri 'none'; frame-ancestors 'none'", nonce, back.Scheme, back.Host))
+	setPageHeaders(w, nonce, "'self'")
 	_ = consentTmpl.Execute(w, map[string]any{
 		"Nonce": nonce, "ID": id, "Client": client.ClientName, "Host": back.Host, "Agents": s.mailboxAgents(),
 	})
 }
 
+func consentCookieName(id string) string { return consentCookie + hashToken(id)[:16] }
+
 func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-	cookie, err := r.Cookie(consentCookie)
+	id := r.PostFormValue("id")
+	cookie, err := r.Cookie(consentCookieName(id))
 	if err != nil {
-		writeOAuthError(w, http.StatusForbidden, "access_denied", "open the page again in the same browser")
+		// What the browser says about the request is the only trace of why the cookie stayed behind.
+		log.Printf("mailbox consent: no cookie (sec-fetch-site=%.20q dest=%.20q other_cookies=%d)", r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Dest"), len(r.Cookies()))
+		writeNotice(w, http.StatusForbidden, noticeNoCookie)
 		return
 	}
-	g, ok := s.takeGrant(s.consents, hashToken(r.PostFormValue("id")+cookie.Value))
-	if !ok {
-		writeOAuthError(w, http.StatusForbidden, "access_denied", "this question was answered or has expired; connect again from the client")
-		return
+	g, used, ok := s.answerConsent(hashToken(id+cookie.Value), r.PostFormValue("answer") == "allow", r.PostFormValue("agent"))
+	switch {
+	case !ok:
+		writeNotice(w, http.StatusForbidden, noticeExpired)
+	case used:
+		writeNotice(w, http.StatusOK, noticeUsed)
+	default:
+		n := notice{Title: "許可しました", Text: "アプリに戻ります。まだ終わっていないので、画面が変わらないときは下を押してください。", Back: g.back}
+		if g.code == "" {
+			n.Title, n.Text = "つなぎませんでした", "アプリに戻ります。画面が変わらないときは下を押してください。"
+		}
+		u, _ := url.Parse(g.back)
+		n.Host = u.Host
+		log.Printf("mailbox consent: answered (allowed=%t agent=%q back=%q)", g.code != "", g.agent, u.Host)
+		writeNotice(w, http.StatusOK, n)
 	}
-	http.SetCookie(w, &http.Cookie{Name: consentCookie, Path: "/oauth/consent", MaxAge: -1})
-	g.agent = r.PostFormValue("agent")
-	if r.PostFormValue("answer") != "allow" || !s.isMailboxAgent(g.agent) {
-		redirectError(w, r, g.req.RedirectURI, "access_denied", g.req.ClientState)
-		return
+}
+
+// answerConsent settles a question. The first answer stands: a second press of the button leads to
+// the same place, because the first response may never have reached the screen. used reports that the
+// client already fetched its tokens.
+func (s *Server) answerConsent(key string, allow bool, agent string) (g mailboxGrant, used, ok bool) {
+	allow = allow && s.isMailboxAgent(agent)
+	s.mailboxMu.Lock()
+	defer s.mailboxMu.Unlock()
+	g, ok = s.consents[key]
+	if !ok || !s.now().Before(g.expires) {
+		return g, false, false
 	}
-	code := mailboxCodePrefix + rand.Text()
-	g.expires = s.now().Add(authCodeTTL)
-	if !s.putGrant(s.mailboxCodes, code, g) {
-		redirectError(w, r, g.req.RedirectURI, "temporarily_unavailable", g.req.ClientState)
-		return
+	if g.back != "" {
+		_, waits := s.mailboxCodes[g.code]
+		return g, g.code != "" && !waits, true
 	}
-	redirectWithCode(w, r, g.req.RedirectURI, code, g.req.ClientState)
+	g.back = errorURL(g.req.RedirectURI, "access_denied", g.req.ClientState)
+	if allow {
+		c := g
+		c.agent, c.expires = agent, s.now().Add(authCodeTTL)
+		if code := mailboxCodePrefix + rand.Text(); s.putGrantLocked(s.mailboxCodes, code, c) {
+			g.agent, g.code, g.back = agent, code, codeURL(g.req.RedirectURI, code, g.req.ClientState)
+		} else {
+			g.back = errorURL(g.req.RedirectURI, "temporarily_unavailable", g.req.ClientState)
+		}
+	}
+	g.expires = s.now().Add(authCodeTTL) // a repeat makes sense only as long as the code
+	s.consents[key] = g
+	return g, false, true
 }
 
 func (s *Server) isMailboxAgent(name string) bool {
@@ -178,18 +272,22 @@ func (s *Server) isMailboxAgent(name string) bool {
 func (s *Server) handleMailboxCodeGrant(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	g, ok := s.takeGrant(s.mailboxCodes, f.Get("code"))
+	refuse := func(code, why string) {
+		log.Printf("mailbox token: refused %q: %s", g.agent, why)
+		writeOAuthError(w, http.StatusBadRequest, code, why)
+	}
 	switch {
 	case !ok:
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "invalid, used, or expired authorization code")
+		refuse("invalid_grant", "invalid, used, or expired authorization code")
 		return
 	case g.req.ClientID != f.Get("client_id") || g.req.RedirectURI != f.Get("redirect_uri"):
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "client_id or redirect_uri mismatch")
+		refuse("invalid_grant", "client_id or redirect_uri mismatch")
 		return
 	case !verifyPKCES256(f.Get("code_verifier"), g.req.CodeChallenge):
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
+		refuse("invalid_grant", "PKCE verification failed")
 		return
 	case f.Get("resource") != "" && !s.isMailboxResource(f.Get("resource")):
-		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "invalid resource indicator")
+		refuse("invalid_target", "invalid resource indicator")
 		return
 	}
 	s.writeMailboxTokens(w, func(t store.MailboxTokens) error {

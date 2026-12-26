@@ -4,22 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>受信箱への接続</title>
-<style nonce="{{.Nonce}}">
-:root { color-scheme: light dark; }
-body { font: 16px/1.7 system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 1.5rem 1rem; }
-h1 { font-size: 1.3rem; }
-fieldset { border: 1px solid GrayText; border-radius: 8px; margin: 1rem 0; }
-label { display: block; padding: .5rem 0; }
-button { font: inherit; padding: .6rem 1.2rem; margin: .5rem .5rem 0 0; border-radius: 8px; border: 1px solid GrayText; }
-.host { overflow-wrap: anywhere; font-weight: bold; }
-</style>
-</head>
+{{template "style" .}}</head>
 <body>
 <h1>エージェントの受信箱への接続</h1>
 <p>「{{.Client}}」と名乗るアプリが、受信箱につなごうとしています。名前はアプリが自分で付けたもので、本物とは限りません。</p>
 <p>許可すると、次の場所に接続用の番号を渡します。<br><span class="host">{{.Host}}</span></p>
 <ul>
-<li>できること: 選んだエージェントとして手紙を受け取り、返事を書き、設定で許した相手に手紙を出す</li>
+<li>できること: 選んだエージェントとして手紙を受け取り、返事を書く。登録されたほかの相手に手紙を出す。掲示板を読み書きする</li>
 <li>できないこと: gateway につながった機器やツールを使う、ほかのエージェントの手紙を読む</li>
 </ul>
 <p>自分で接続を始めていないときは、断ってください。</p>
@@ -34,3 +25,32 @@ button { font: inherit; padding: .6rem 1.2rem; margin: .5rem .5rem 0 0; border-r
 </form>
 </body>
 </html>
+{{define "style"}}<style nonce="{{.Nonce}}">
+:root { color-scheme: light dark; }
+body { font: 16px/1.7 system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 1.5rem 1rem; }
+h1 { font-size: 1.3rem; }
+fieldset { border: 1px solid GrayText; border-radius: 8px; margin: 1rem 0; }
+label { display: block; padding: .5rem 0; }
+button { font: inherit; padding: .6rem 1.2rem; margin: .5rem .5rem 0 0; border-radius: 8px; border: 1px solid GrayText; }
+a.go { display: inline-block; padding: .6rem 1.2rem; border-radius: 8px; border: 1px solid GrayText; }
+.host { overflow-wrap: anywhere; font-weight: bold; }
+</style>
+{{end}}
+{{define "notice"}}<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+{{template "style" .}}</head>
+<body>
+<h1>{{.Title}}</h1>
+<p>{{.Text}}</p>
+{{with .Steps}}<ol>
+{{range .}}<li>{{.}}</li>
+{{end}}</ol>
+{{end}}{{if .Back}}<p><a class="go" href="{{.Back}}">アプリに戻る</a></p>
+<p>移る先: <span class="host">{{.Host}}</span></p>
+{{end}}</body>
+</html>
+{{end}}

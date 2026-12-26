@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -91,8 +92,10 @@ func (f *mbxOAuth) login(path, client, resource string) (id string, page *httpte
 func (f *mbxOAuth) answer(id string, page *httptest.ResponseRecorder, answer, agent string) url.Values {
 	f.t.Helper()
 	rec := f.post("/oauth/consent", url.Values{"id": {id}, "answer": {answer}, "agent": {agent}}, page.Result().Cookies()...)
-	u, err := url.Parse(rec.Header().Get("Location"))
-	if err != nil || rec.Code != http.StatusFound || !strings.HasPrefix(u.String(), mbxBack) || u.Query().Get("state") != "st" {
+	u, err := url.Parse(strings.TrimPrefix(rec.Header().Get("Refresh"), "0;url="))
+	// The page moves on by itself, or with a press. A redirect would be held to form-action.
+	if err != nil || rec.Code != http.StatusOK || !strings.HasPrefix(u.String(), mbxBack) || u.Query().Get("state") != "st" ||
+		!strings.Contains(rec.Body.String(), `href="`+html.EscapeString(u.String())+`"`) {
 		f.t.Fatalf("%d %s %s", rec.Code, u, rec.Body)
 	}
 	return u.Query()
@@ -160,7 +163,7 @@ func TestMailboxOAuth_TokenOpensOnlyTheMailbox(t *testing.T) {
 			t.Fatal(body)
 		}
 		csp := page.Header().Get("Content-Security-Policy")
-		if !strings.Contains(csp, "form-action 'self' https://chat.example.com;") || strings.Contains(csp, "unsafe") || page.Header().Get("X-Frame-Options") != "DENY" {
+		if !strings.Contains(csp, "form-action 'self';") || strings.Contains(csp, "unsafe") || page.Header().Get("X-Frame-Options") != "DENY" {
 			t.Fatal(csp)
 		}
 		code := f.answer(id, page, "allow", "dots").Get("code")
@@ -211,10 +214,6 @@ func TestMailboxOAuth_OnlyTheOwnersAnswerCounts(t *testing.T) {
 	}
 	if rec := f.post("/oauth/consent", form(id), other.Result().Cookies()...); rec.Code != http.StatusForbidden {
 		t.Fatal("an answer from another browser:", rec.Code)
-	}
-	f.answer(id, page, "allow", "dots")
-	if rec := f.post("/oauth/consent", form(id), page.Result().Cookies()...); rec.Code != http.StatusForbidden {
-		t.Fatal("a second answer:", rec.Code)
 	}
 	id, page = ask()
 	f.now = f.now.Add(11 * time.Minute)
@@ -285,5 +284,60 @@ func TestMailboxOAuth_TokenChecksAndRevocation(t *testing.T) {
 	}
 	if _, agent := f.opens(tok["access_token"]); agent != "" {
 		t.Fatal("the human's cut has no effect")
+	}
+}
+
+func TestMailboxOAuth_ASecondPressChangesNothing(t *testing.T) {
+	f := newMbxOAuth(t)
+	client := registerClient(t, f.mux, mbxBack)
+	id, page := f.login("/agents/authorize", client, "")
+	id2, page2 := f.login("/agents/authorize", client, "") // a second page in the same browser
+	both := append(page.Result().Cookies(), page2.Result().Cookies()...)
+	press := func(id, answer, agent string) *httptest.ResponseRecorder {
+		return f.post("/oauth/consent", url.Values{"id": {id}, "answer": {answer}, "agent": {agent}}, both...)
+	}
+	first := press(id, "allow", "dots").Header().Get("Refresh")
+	if again := press(id, "deny", "grok").Header().Get("Refresh"); first == "" || again != first {
+		t.Fatal("the first answer does not stand:", first, again)
+	}
+	if rec := press(id2, "allow", "grok"); rec.Header().Get("Refresh") == "" {
+		t.Fatal("the other page:", rec.Code, rec.Body)
+	}
+	back, _ := url.Parse(strings.TrimPrefix(first, "0;url="))
+	status, tok := f.token("/agents/token", f.codeForm(client, back.Query().Get("code")))
+	if status != http.StatusOK {
+		t.Fatal(tok)
+	}
+	if _, agent := f.opens(tok["access_token"]); agent != "dots" {
+		t.Fatal(agent)
+	}
+	if rec := press(id, "allow", "dots"); rec.Code != http.StatusOK || rec.Header().Get("Refresh") != "" || strings.Contains(rec.Body.String(), "mbc_") {
+		t.Fatal("a press after the client took the code:", rec.Code, rec.Header())
+	}
+	f.now = f.now.Add(6 * time.Minute)
+	if rec := press(id, "allow", "dots"); rec.Code != http.StatusForbidden {
+		t.Fatal("a press after the code ran out:", rec.Code)
+	}
+}
+
+func TestMailboxOAuth_TheHumanGetsPages(t *testing.T) {
+	f := newMbxOAuth(t)
+	client := registerClient(t, f.mux, mbxBack)
+	id, page := f.login("/agents/authorize", client, "")
+	c := page.Result().Cookies()
+	if len(c) != 1 || !c[0].HttpOnly || !c[0].Secure || c[0].SameSite != http.SameSiteNoneMode || c[0].Path != "/oauth/consent" {
+		t.Fatal(c)
+	}
+	noCookie := f.post("/oauth/consent", url.Values{"id": {id}, "answer": {"allow"}, "agent": {"dots"}})
+	unknown := f.post("/oauth/consent", url.Values{"id": {"x"}, "answer": {"allow"}, "agent": {"dots"}}, c...)
+	late := f.do(httptest.NewRequest(http.MethodGet, "/oauth/google/callback?code=g&state=used", nil))
+	for _, rec := range []*httptest.ResponseRecorder{noCookie, unknown, late} {
+		if rec.Code < 400 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "最初から始めてください") ||
+			rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Refresh") != "" {
+			t.Fatal(rec.Code, rec.Header(), rec.Body)
+		}
+	}
+	if q := f.answer(id, page, "allow", "dots"); q.Get("code") == "" {
+		t.Fatal("a refused answer used the question up")
 	}
 }

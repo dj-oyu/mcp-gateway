@@ -83,7 +83,7 @@ func (g *agentsGateway) connect(agent string) (token string) {
 	}
 	const form = "application/x-www-form-urlencoded"
 	query := func(rec *httptest.ResponseRecorder, name string) string {
-		u, _ := url.Parse(rec.Header().Get("Location"))
+		u, _ := url.Parse(rec.Header().Get("Location") + strings.TrimPrefix(rec.Header().Get("Refresh"), "0;url="))
 		return u.Query().Get(name)
 	}
 	var app struct {
