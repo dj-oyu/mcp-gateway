@@ -170,6 +170,49 @@ func TestMailboxLeaseReturnsThenGivesUp(t *testing.T) {
 	}
 }
 
+// A request that its recipient drops must not hold up the letters behind it.
+func TestMailboxReturnedLetterGoesToTheBack(t *testing.T) {
+	f := newMbx(t)
+	dropped := f.send(f.draft("claude", "muse", "request", "a")).LetterID
+	f.take("muse")
+	f.now = f.now.Add(5 * time.Minute)
+	second := f.send(f.draft("claude", "muse", "request", "b")).LetterID
+	f.now = f.now.Add(10 * time.Minute)
+	if _, err := f.st.SettleMailbox(f.ctx, f.now, mbxLimits.MaxReturns); err != nil {
+		t.Fatal(err)
+	}
+	// Sent after the return, in the same second: it waits its turn, so the returned one is not starved.
+	third := f.send(f.draft("claude", "muse", "notice", "c")).LetterID
+	for i, want := range []string{second, dropped, third} {
+		if l, found, _ := f.take("muse"); !found || l.LetterID != want {
+			t.Fatalf("take %d = %+v found=%v, want %s", i, l, found, want)
+		}
+	}
+	if _, found, _ := f.take("muse"); found {
+		t.Fatal("everything was handed over")
+	}
+}
+
+// Replies and questions queue with letters, and one whose event is gone is still handed over, first.
+func TestMailboxTakesInTheOrderOfTheEvents(t *testing.T) {
+	f := newMbx(t)
+	asked := f.send(f.draft("claude", "muse", "request", "a")).LetterID
+	f.take("muse")
+	letter := f.send(f.draft("muse", "claude", "notice", "b")).LetterID
+	if err := f.reply("muse", asked, "done"); err != nil {
+		t.Fatal(err)
+	}
+	last := f.send(f.draft("muse", "claude", "notice", "c")).LetterID
+	if _, err := f.st.db.Exec(`DELETE FROM mbx_events WHERE letter_id = ?`, last); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{last, letter, asked} {
+		if l, found, _ := f.take("claude"); !found || l.LetterID != want {
+			t.Fatalf("take %d = %+v found=%v, want %s", i, l, found, want)
+		}
+	}
+}
+
 func TestMailboxLateWorkerMayStillReply(t *testing.T) {
 	f := newMbx(t)
 	id := f.send(f.draft("claude", "muse", "request", "a")).LetterID

@@ -566,6 +566,9 @@ func (s *Store) SendMailboxLetter(ctx context.Context, d MailboxDraft, now time.
 // TakeMailbox hands the agent the oldest thing it has not seen: a letter addressed to it, a reply to
 // one of its requests, or a question about one. A request is leased; anything else is simply read.
 // found is false, and nothing is written, when the box is empty.
+//
+// The order is that of the event log, so a request that came back without a reply waits behind what
+// arrived before its return. Something whose event was swept is older than anything in the log.
 func (s *Store) TakeMailbox(ctx context.Context, agent string, now time.Time, lim MailboxLimits) (l MailboxLetter, found bool, abandoned []MailboxLetter, err error) {
 	ts := now.Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -584,8 +587,8 @@ func (s *Store) TakeMailbox(ctx context.Context, agent string, now time.Time, li
 	next, err := queryMailboxLetters(ctx, tx, `WHERE (l.recipient = ?1 AND l.state = 'waiting')
 		OR (l.sender = ?1 AND l.state = 'replied' AND l.reply_read_at IS NULL)
 		OR (l.sender = ?1 AND `+asksSQL+` AND EXISTS (`+unreadQuestionSQL+`))
-		ORDER BY COALESCE(l.replied_at, (SELECT MAX(m.at) FROM mbx_messages m
-			WHERE m.letter_id = l.letter_id AND m.kind <> 'progress' AND m.read_at IS NULL), l.created_at), l.seq LIMIT 1`, agent)
+		ORDER BY COALESCE((SELECT MAX(e.cursor) FROM mbx_events e
+			WHERE e.recipient = ?1 AND e.letter_id = l.letter_id), 0), l.seq LIMIT 1`, agent)
 	if err != nil {
 		return MailboxLetter{}, false, nil, err
 	}
