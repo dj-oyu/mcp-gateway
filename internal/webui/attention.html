@@ -66,14 +66,14 @@
   {{if .Mail}}{{template "mail-style"}}{{end}}
 </style>
 </head>
-<body{{if .Mail}} class="{{.Active}}"{{end}}>
+<body{{if .Mail}} class="mail"{{end}}>
 <header>
   <a href="/ui/attention"{{if eq .Active "list"}} aria-current="page"{{end}}>ベル</a>
   <a href="/ui/attention/history"{{if eq .Active "history"}} aria-current="page"{{end}}>履歴</a>
   <a href="/ui/attention/devices"{{if eq .Active "devices"}} aria-current="page"{{end}}>機器</a>
   <a href="/ui/attention/setup"{{if eq .Active "setup"}} aria-current="page"{{end}}>導入</a>
   <a href="/ui/mailbox"{{if .Mail}} aria-current="page"{{end}}>受信箱</a>
-  <a class="console" href="/ui/">MCP Gateway Console</a>
+  <a class="console" href="/ui/"><span class="gateway">MCP Gateway </span>Console</a>
 </header>
 <main>
 {{end}}

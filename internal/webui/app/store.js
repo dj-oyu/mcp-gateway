@@ -79,6 +79,7 @@ export const today = signal(new Date().toDateString());
 
 let csrf = '', version = '';
 const learned = new Map(); // key of a route → when
+export const isLearned = r => learned.has(r.key);
 
 export function accept(r, answer) {
   csrf = answer.csrf;

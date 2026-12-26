@@ -1,6 +1,6 @@
 import { computed, signal } from './vendor/signals-core.mjs';
 import { cleanup, each, el, watch, when } from './dom.js';
-import { read, route, wide } from './store.js';
+import { read, route } from './store.js';
 import { button, claude, empty, fold, link, loading, mark, stopped, time } from './parts.js';
 
 const list = () => read('inbox');
@@ -83,7 +83,7 @@ function reading(id) {
   // New words are followed while the end is in view. Otherwise a button leads there.
   let count = null, end = true;
   const near = () => {
-    const pane = document.getElementById('reading'), box = wide.peek() ? pane : document.scrollingElement;
+    const box = document.getElementById('reading');
     return box.scrollHeight - box.scrollTop - box.clientHeight < 160;
   };
   const scrolled = () => { end = near(); if (end) more.value = false; };
@@ -105,11 +105,11 @@ function reading(id) {
 }
 
 export const inbox = () => el('div', { class: () => 'panes' + (route.value.letter ? ' chosen' : '') },
-  el('div', { class: 'pane listing', id: 'list' },
+  el('div', { class: 'pane listing', id: 'list', tabindex: -1 },
     el('div', { class: 'who' }, each(() => list()?.agents, a => a.name, a => el('span', { title: () => states[a().dot] }, el('i', { class: () => 'dot ' + a().dot }), () => a().name))),
     stopped(() => list()?.stoppedAt),
     when(() => list()?.asking > 0, on => on && el('div', { class: 'banner' }, el('span', null, '新着の知らせの送り先を許可するか、確認が要ります。'), link('/agents', null, '確認する'))),
     el('ul', { class: 'threads' }, each(rows, r => r.id, row)),
     when(() => list()?.more, on => on && empty('新しい手紙の分だけを表示しています。')),
     when(() => !list() ? 'wait' : rows().length ? '' : 'none', state => state === 'wait' ? loading() : state && empty('まだ手紙はありません。', el('br'), '相手をつなぐと、届いた手紙がここに自動で出ます。'))),
-  el('div', { class: 'pane reading', id: 'reading' }, when(() => chosen.value, reading)));
+  el('div', { class: 'pane reading', id: 'reading', tabindex: -1 }, when(() => chosen.value, reading)));

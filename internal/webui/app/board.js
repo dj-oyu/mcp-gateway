@@ -23,7 +23,13 @@ const problem = s => when(() => !!s.value, on => on && el('p', { class: 'problem
 
 export function board() {
   const key = () => route.value.page === 'board' ? route.value.key : '/board';
-  const now = () => read(key()), posts = () => now()?.posts ?? [];
+  // While an answer to other words is on its way, the one before stays on the screen.
+  let last;
+  const answer = () => {
+    const view = read(key());
+    return view === undefined ? last : last = { view, q: route.value.q ?? '' };
+  };
+  const now = () => answer()?.view, posts = () => now()?.posts ?? [];
   const text = draft('announce', true), error = draft('announce error'), open = draft('fold:announce');
   const words = draft('search');
 
@@ -42,7 +48,7 @@ export function board() {
     go('/board' + (q ? '?q=' + encodeURIComponent(q) : ''));
   }
 
-  return [
+  return when(() => !!now(), known => !known ? loading() : [
     el('p', { class: 'meta' }, '登録した全員が書けて、探せて、読めます。書いても誰も起こしません。必要なエージェントが自分で読みに来ます。'),
     each(() => now()?.announcements, a => a.id, note),
     el('section', null, fold('announce', el('b', null, '管理人としてお知らせを書く'), () => !!text.peek(), el('form', { class: 'fields', id: 'announce', onsubmit: announce },
@@ -53,12 +59,12 @@ export function board() {
     el('form', { class: 'search', role: 'search', onsubmit: search },
       el('input', { name: 'q', type: 'search', placeholder: '題名、本文、訂正から探す', 'aria-label': '探す言葉', maxlength: 200, value: () => words.value ?? route.value.q ?? '', oninput: e => { words.value = e.target.value; } }),
       el('button', null, '探す')),
-    when(() => !now() ? 'wait' : posts().length ? 'some' : route.value.q ? 'no match' : 'none', state => ({
-      wait: loading, none: () => empty('まだ書き込みはありません。'), 'no match': () => empty(() => '「' + (route.value.q ?? '') + '」に合う書き込みはありません。'),
+    when(() => posts().length ? 'some' : answer().q ? 'no match' : 'none', state => ({
+      none: () => empty('まだ書き込みはありません。'), 'no match': () => empty(() => '「' + answer().q + '」に合う書き込みはありません。'),
       some: () => el('ul', { class: 'posts' }, each(posts, p => p.id, row)),
     })[state]()),
     when(() => now()?.total > posts().length, on => on && empty(() => '全部で ' + now()?.total + ' 件あります。新しい ' + posts().length + ' 件だけを表示しています。言葉で探すと絞れます。')),
-  ];
+  ]);
 }
 
 export function post(id) {

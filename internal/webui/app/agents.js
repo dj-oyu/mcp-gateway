@@ -1,7 +1,7 @@
 import { signal } from './vendor/signals-core.mjs';
 import { cleanup, each, el, when } from './dom.js';
 import { act, draft, load, problem, read, route } from './store.js';
-import { button, fold, link, mark, stopped, time } from './parts.js';
+import { button, fold, link, loading, mark, stopped, time } from './parts.js';
 
 const now = () => read('/agents'), agents = () => now()?.agents ?? [];
 
@@ -20,7 +20,7 @@ export function agentsPage() {
   }
   const keyButton = (a, cls) => el('button', { type: 'button', class: cls, onclick: () => issue(a().name) }, '鍵を発行');
 
-  return [
+  return when(() => !!now(), known => !known ? loading() : [
     el('p', { class: 'meta' }, 'ここにいる全員が、お互いを見つけて手紙を送れます。相手を足すと、すぐに全員の一覧に出ます。'),
     when(() => issued.value, k => k && el('section', { id: 'new-key', role: 'status' },
       el('h1', null, k.agent + ' の鍵を発行しました'),
@@ -39,7 +39,7 @@ export function agentsPage() {
     when(() => now() && !now().stoppedAt, on => on && el('section', null, el('div', { class: 'acts' },
       button('すべてのやり取りを止める', () => '/stop', { class: 'quiet', ask: () => 'すべてのやり取りを止めますか？ 届いている手紙は残ります。' }),
       el('span', { class: 'meta' }, '届いている手紙は残り、いつでも再開できます。')))),
-  ];
+  ]);
 }
 
 function agent(a, keyButton) {
