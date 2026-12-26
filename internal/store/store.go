@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -237,11 +238,25 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
+	if dbPath != ":memory:" {
+		ownerOnly(dbPath)
+	}
 	return &Store{
 		db:       db,
 		authReqs: make(map[string]AuthRequest),
 		uiStates: make(map[string]UILoginState),
 	}, nil
+}
+
+// ownerOnly keeps other local users out of the database, which holds secrets
+// that must be sent as they are (start tokens, signing secrets).
+// SQLite gives a new WAL and shm file the mode of the database file.
+func ownerOnly(dbPath string) {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("database file mode not restricted", "file", filepath.Base(p), "err", err)
+		}
+	}
 }
 
 func (s *Store) Close() error {

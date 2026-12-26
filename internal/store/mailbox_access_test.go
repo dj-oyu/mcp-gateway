@@ -2,6 +2,9 @@ package store
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -161,5 +164,25 @@ func TestMailboxUnreadEvents(t *testing.T) {
 	}
 	if c, err := f.st.LastMailboxEventBefore(f.ctx, "muse", f.now); err != nil || c != 2 {
 		t.Fatal(c, err)
+	}
+}
+
+func TestDatabaseIsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix file modes")
+	}
+	path := filepath.Join(t.TempDir(), "gateway.db")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatal(p, fi, err)
+		}
 	}
 }
