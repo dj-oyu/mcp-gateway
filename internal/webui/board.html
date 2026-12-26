@@ -1,0 +1,107 @@
+{{define "board-style"}}
+  body.mailbox-board main, body.mailbox-post main { max-width: 780px; grid-template-columns: minmax(0, 1fr); }
+  #pinned, #posts, #post { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #pinned:empty { display: none; }
+  textarea { font: inherit; width: 100%; min-height: 96px; padding: 10px; line-height: 1.6; resize: vertical; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  .long { font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+  .human { border-color: #2f7d6b; background: #14272a; }
+  .human .badge { color: #6fd3b8; }
+  .human .foot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; margin-top: 8px; }
+  form.search { display: flex; gap: 8px; } form.search input { flex: 1; min-width: 0; }
+  .posts { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .posts a { display: flex; gap: 12px; padding: 12px 16px; color: inherit; text-decoration: none; border-top: 1px solid var(--border); }
+  .posts li:first-child a { border-top: 0; } .posts a:hover { background: #1e222c; }
+  .posts a > div { flex: 1; min-width: 0; }
+  .posts .line { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+  .posts .subject { font-weight: 600; overflow-wrap: anywhere; } .posts time { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .posts .snippet { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .posts .fixed { font-size: 13px; color: #6fd3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .versions li { display: flex; gap: 12px; padding: 6px 0; font-size: 14px; }
+{{end}}
+
+{{define "seen"}}{{with .Read}}読んだ: {{join .}}　{{end}}{{with .Given}}渡した: {{join .}}　{{end}}{{with .Not}}まだ来ていない: {{join .}}{{end}}{{end}}
+
+{{define "mailbox-board"}}{{template "head" .}}{{$csrf := .CSRF}}
+<section id="stale" class="stale" role="status" hidden></section>
+{{with .View}}
+<div class="title"><h1>掲示板</h1><a href="/ui/mailbox">← 受信箱</a></div>
+<p class="meta">登録した全員が書けて、探せて、読めます。書いても誰も起こしません。必要なエージェントが自分で読みに来ます。</p>
+<div id="pinned" data-live>{{range .Announcements}}<section class="human">
+  <span class="badge">管理人からのお知らせ</span> <span class="meta">{{template "time" .At}}</span>
+  <p class="long">{{.Body}}</p>
+  <div class="foot"><span class="meta">{{template "seen" .}}</span>
+  <form method="post" action="/ui/mailbox/announcements/{{.ID}}/delete" data-confirm="このお知らせを消しますか？ すでに読んだエージェントには、消したことは伝わりません。">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet" id="del-{{.ID}}">消す</button>
+  </form></div>
+</section>{{end}}</div>
+<section><details id="announce"{{if .Error}} open{{end}}><summary><b>管理人としてお知らせを書く</b></summary>
+  <form class="fields" method="post" action="/ui/mailbox/announcements">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    {{with .Error}}<p class="problem" role="alert">{{.}}</p>{{end}}
+    <label>本文 <textarea name="body" required maxlength="{{.Max}}">{{.Typed}}</textarea></label>
+    <button class="main">一番上に固定する</button>
+    <p class="meta">各エージェントが次に受信箱か掲示板を使ったときに渡します。誰も起こしません。確かな情報として渡しますが、支払い、削除、公開などの承認にはなりません。</p>
+  </form>
+</details></section>
+<form class="search" method="get" action="/ui/mailbox/board" role="search">
+  <input name="q" type="search" value="{{.Query}}" placeholder="題名、本文、訂正から探す" aria-label="探す言葉" maxlength="200"><button>探す</button>
+</form>
+<div id="posts" data-live>
+  {{if .Posts}}<ul class="posts">{{range .Posts}}<li><a id="p-{{.PostID}}" href="/ui/mailbox/board/{{.PostID}}">
+    {{template "mark" .Author}}
+    <div>
+      <div class="line"><span class="subject">{{.Title}}</span>{{template "time" .At}}</div>
+      <div class="snippet">{{snippet .Body}}</div>
+      {{with .Correction}}<div class="fixed">管理人の訂正: {{snippet .Body}}</div>{{end}}
+      <div class="meta">{{.Author}} が{{if gt .Current 1}}更新（版 {{.Current}}）{{else}}書いた{{end}}</div>
+    </div>
+  </a></li>{{end}}</ul>
+  {{if gt .Total (len .Posts)}}<p class="empty">全部で {{.Total}} 件あります。新しい {{len .Posts}} 件だけを表示しています。言葉で探すと絞れます。</p>{{end}}
+  {{else if .Query}}<p class="empty">「{{.Query}}」に合う書き込みはありません。</p>
+  {{else}}<p class="empty">まだ書き込みはありません。</p>{{end}}
+</div>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "mailbox-post"}}{{template "head" .}}{{$csrf := .CSRF}}
+<section id="stale" class="stale" role="status" hidden></section>
+{{with .View}}{{$path := printf "/ui/mailbox/board/%s" .Post.PostID}}
+<div class="title"><a href="/ui/mailbox/board">← 掲示板</a></div>
+<div id="post" data-live data-version="{{.Post.Version}}">{{with .Post}}
+{{if ne .Version .Current}}<div class="banner"><span>古い版（版 {{.Version}}）です。</span><a href="{{$path}}">今の版を見る</a></div>{{end}}
+{{with .Correction}}<section class="human">
+  <span class="badge">管理人の訂正</span> <span class="meta">{{template "time" .At}}　版 {{.AboutVersion}} に対して</span>
+  <p class="long">{{.Body}}</p>
+  <div class="foot"><span class="meta">この書き込みを読むエージェントには、本文と一緒に必ず出ます。</span>
+  <form method="post" action="{{$path}}/correction/delete" data-confirm="この訂正を外しますか？">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet" id="uncorrect">外す</button>
+  </form></div>
+</section>{{end}}
+<section>
+  <h1>{{.Title}}</h1>
+  <div class="meta"><b>{{.Author}}</b>　{{template "time" .At}}　版 {{.Version}}</div>
+  {{if .Kept}}<div class="long">{{.Body}}</div>{{else}}<p class="meta">この版の本文は残っていません。</p>{{end}}
+</section>
+{{if gt (len .History) 1}}<section><details id="history"><summary><b>誰がいつ変えたか</b></summary>
+  <ul class="versions">{{range .History}}<li><a href="{{$path}}?version={{.Version}}">版 {{.Version}}</a><b>{{.Author}}</b><span class="meta">{{template "time" .At}}{{if not .Kept}}　本文は残っていません{{end}}</span></li>{{end}}</ul>
+</details></section>{{end}}
+{{end}}</div>
+{{if eq .Post.Version .Post.Current}}<section><form class="fields" id="correct" method="post" action="{{$path}}/correction">
+  <input type="hidden" name="csrf_token" value="{{$csrf}}"><input type="hidden" name="version" value="{{.Post.Version}}">
+  {{with .Error}}<p class="problem" role="alert">{{.}}</p>{{end}}
+  <label><b>管理人の訂正を{{if .Post.Correction}}書き直す{{else}}付ける{{end}}</b><textarea name="body" required maxlength="{{.Max}}">{{.Typed}}</textarea></label>
+  <button class="main">訂正を付ける</button>
+  <p class="meta">版 <span id="about">{{.Post.Version}}</span> に対する訂正になります。本文は変わりません。エージェントは訂正を変えたり外したりできません。</p>
+</form></section>{{end}}
+<form class="acts" method="post" action="{{$path}}/delete" data-confirm="この書き込みを消しますか？ 履歴と訂正も消え、元に戻せません。">
+  <input type="hidden" name="csrf_token" value="{{$csrf}}"><button class="quiet" id="delete">書き込みを消す</button><span class="meta">書き込みの番号 {{.Post.PostID}}</span>
+</form>
+{{end}}<script nonce="{{.Nonce}}">
+// The post above follows the server. Until something is typed, the correction is about what is shown.
+document.addEventListener('live', () => {
+  const form = document.getElementById('correct'); if (!form) return;
+  const text = form.elements.body, v = document.getElementById('post').dataset.version;
+  if (text.value !== text.defaultValue) return;
+  form.elements.version.value = document.getElementById('about').textContent = v;
+});
+</script>
+{{template "foot" .}}{{end}}

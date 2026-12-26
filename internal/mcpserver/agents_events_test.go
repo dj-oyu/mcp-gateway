@@ -250,7 +250,7 @@ func TestAgents_BothProtocolVersions(t *testing.T) {
 	if a.Result["resultType"] != "complete" || a.Result["supportedVersions"].([]any)[0] != "2026-07-28" || a.Result["capabilities"].(map[string]any)["events"] == nil {
 		t.Fatal(a.Result)
 	}
-	if _, a = call(req("tools/list", ""), map[string]string{"MCP-Protocol-Version": "2025-03-26"}); len(a.Result["tools"].([]any)) != 4 || a.Result["resultType"] != nil {
+	if _, a = call(req("tools/list", ""), map[string]string{"MCP-Protocol-Version": "2025-03-26"}); len(a.Result["tools"].([]any)) != 6 || a.Result["resultType"] != nil {
 		t.Fatal(a.Result)
 	}
 	if _, a = call(req("tools/call", `"name":"show","arguments":{},`+meta), modern("tools/call", "=?base64?c2hvdw==?=")); a.Result["isError"] != false || a.Result["resultType"] != "complete" {

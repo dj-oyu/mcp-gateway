@@ -34,6 +34,9 @@ var attentionHTML string
 //go:embed mailbox.html
 var mailboxHTML string
 
+//go:embed board.html
+var boardHTML string
+
 var attentionTmpl = template.Must(template.New("attention").Funcs(template.FuncMap{
 	"kind":        func(v string) string { return kindNames[v] },
 	"needs":       func(v string) string { return needsNames[v] },
@@ -45,9 +48,11 @@ var attentionTmpl = template.Must(template.New("attention").Funcs(template.FuncM
 	"wakeWay":     func(v string) string { return wakeWays[v] },
 	"initial":     initial,
 	"tint":        tint,
+	"snippet":     snippet,
+	"join":        func(names []string) string { return strings.Join(names, "、") },
 	"iso":         func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"utc":         func(t time.Time) string { return t.UTC().Format("01-02 15:04 UTC") },
-}).Parse(attentionHTML + mailboxHTML))
+}).Parse(attentionHTML + mailboxHTML + boardHTML))
 
 var kindNames = map[string]string{
 	"blocked": "確認待ち", "failed": "失敗", "done": "完了", "running": "作業中", "closed": "終了",

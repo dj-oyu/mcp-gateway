@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dj-oyu/mcp-gateway/internal/config"
 	"github.com/dj-oyu/mcp-gateway/internal/store"
 )
 
@@ -92,8 +93,8 @@ func (s *Service) SetStart(ctx context.Context, agent, rawURL, token string) err
 	if len(token) > 7 && strings.EqualFold(token[:7], "bearer ") {
 		token = strings.TrimSpace(token[7:]) // copied together with the word in front of it
 	}
-	if !peerNameRe.MatchString(agent) || agent == Claude || agent == "human" {
-		return StartError("名前は英小文字で始まる 32 文字以内の英小文字、数字、- にしてください。claude と human は使えません")
+	if !config.ValidAgentName(agent) {
+		return StartError("名前は英小文字で始まる 32 文字以内の英小文字、数字、- にしてください。claude と、admin や human のように利用者と紛れる名前は使えません")
 	}
 	if _, e := callback(rawURL); e != nil {
 		return StartError("Webhook の URL は https:// で始まるものを、そのまま貼ってください")

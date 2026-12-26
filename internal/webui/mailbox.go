@@ -40,6 +40,7 @@ var wakeWays = map[string]string{mailbox.DeliveryEvents: "MCP Events", mailbox.D
 var messageKinds = map[string]string{"progress": "途中経過", "question": "質問", "answer": "質問への答え"}
 
 func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
+	s.registerBoardRoutes(mux)
 	mux.HandleFunc("GET "+mailboxPath, s.signedIn(func(w http.ResponseWriter, r *http.Request, sess store.UISession) {
 		s.renderMailbox(w, r, sess, "")
 	}))

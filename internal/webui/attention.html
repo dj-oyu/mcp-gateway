@@ -63,7 +63,7 @@
     .row, .axis { grid-template-columns: 1fr; } .axis > span { display: none; }
     .legend { margin-left: 0; } .ticks { font-size: 10px; }
   }
-  {{if .Mail}}{{template "mail-style"}}{{end}}
+  {{if .Mail}}{{template "mail-style"}}{{template "board-style"}}{{end}}
 </style>
 </head>
 <body{{if .Mail}} class="{{.Active}}"{{end}}>

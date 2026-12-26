@@ -128,6 +128,16 @@ func LoadFromEnv() (Config, error) {
 	return cfg, nil
 }
 
+// humanWords are words for the user, who writes on the board in person, or for the gateway itself.
+var humanWords = []string{"human", "user", "owner", "admin", "administrator", "moderator", "operator", "kanrinin", "gateway", "system"}
+
+// ValidAgentName reports whether an agent besides Claude may have this name. None may look like the
+// user: the others read the name and may trust it.
+func ValidAgentName(name string) bool {
+	return agentNameRe.MatchString(name) && name != "claude" &&
+		!slices.ContainsFunc(strings.Split(name, "-"), func(word string) bool { return slices.Contains(humanWords, word) })
+}
+
 // mailboxPeers reads the names of the agents that may exchange letters with Claude.
 func mailboxPeers(list string) ([]string, error) {
 	var peers []string
@@ -136,9 +146,8 @@ func mailboxPeers(list string) ([]string, error) {
 		if name == "" {
 			continue
 		}
-		// "human" is how the specs call the user, so an agent must not look like them.
-		if !agentNameRe.MatchString(name) || name == "claude" || name == "human" || slices.Contains(peers, name) {
-			return nil, fmt.Errorf("GW_MAILBOX_PEERS must be different names such as muse,other-agent (lowercase letters, digits and -; not claude or human)")
+		if !ValidAgentName(name) || slices.Contains(peers, name) {
+			return nil, fmt.Errorf("GW_MAILBOX_PEERS must be different names such as muse,other-agent (lowercase letters, digits and -; not claude, and no word for the user such as human or admin)")
 		}
 		peers = append(peers, name)
 	}

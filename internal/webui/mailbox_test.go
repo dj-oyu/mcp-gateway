@@ -40,7 +40,15 @@ func write(t *testing.T, box *mailbox.Service, from, tool string, args map[strin
 func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 	f, box := newMailboxUI(t)
 	id := write(t, box, "muse", "send", map[string]any{"subject": "PRIVATE", "body": "PRIVATE"})
-	for _, path := range []string{"/ui/mailbox", "/ui/mailbox/agents", "/ui/mailbox/letters/" + id} {
+	post := boardID(t, box, "muse", map[string]any{"title": "PRIVATE", "body": "PRIVATE"})
+	if err := box.Announce(context.Background(), "PRIVATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := box.CorrectPost(context.Background(), post, 1, "PRIVATE"); err != nil {
+		t.Fatal(err)
+	}
+	pinned, _ := box.Announcements(context.Background())
+	for _, path := range []string{"/ui/mailbox", "/ui/mailbox/agents", "/ui/mailbox/letters/" + id, "/ui/mailbox/board", "/ui/mailbox/board/" + post} {
 		rec := f.do("GET", path, nil, false)
 		if rec.Code != http.StatusFound || strings.Contains(rec.Body.String(), "PRIVATE") {
 			t.Fatalf("%s = %d", path, rec.Code)
@@ -50,8 +58,9 @@ func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, _ := box.Keys(context.Background())
-	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/hosts/allow", "/ui/mailbox/hosts/remove", "/ui/mailbox/starts", "/ui/mailbox/starts/remove", "/ui/mailbox/letters/" + id + "/cancel"} {
-		form := url.Values{"csrf_token": {testCSRF}, "agent": {"muse"}}
+	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/hosts/allow", "/ui/mailbox/hosts/remove", "/ui/mailbox/starts", "/ui/mailbox/starts/remove", "/ui/mailbox/letters/" + id + "/cancel",
+		"/ui/mailbox/board/" + post + "/delete", "/ui/mailbox/board/" + post + "/correction", "/ui/mailbox/board/" + post + "/correction/delete", "/ui/mailbox/announcements", "/ui/mailbox/announcements/" + pinned[0].ID + "/delete"} {
+		form := url.Values{"csrf_token": {testCSRF}, "agent": {"muse"}, "body": {"x"}, "version": {"1"}}
 		if rec := f.do("POST", path, form, false); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s without session = %d", path, rec.Code)
 		}
@@ -64,6 +73,10 @@ func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 	stopped, _ := box.StoppedAt(context.Background())
 	if l, _ := box.Letter(context.Background(), id); l.State != "waiting" || len(after) != 1 || !stopped.IsZero() {
 		t.Fatal("a refused request changed something")
+	}
+	still, _ := box.Announcements(context.Background())
+	if p, err := box.Post(context.Background(), post, 0); err != nil || p.Correction == nil || p.Correction.Body != "PRIVATE" || len(still) != 1 {
+		t.Fatal("a refused request changed the board")
 	}
 }
 

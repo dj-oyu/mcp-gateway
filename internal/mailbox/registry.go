@@ -8,10 +8,11 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/dj-oyu/mcp-gateway/internal/config"
 )
 
 // The first limits for waking a peer. They are low on purpose: every wake costs its user money.
@@ -22,8 +23,6 @@ const (
 
 	peersTick = 5 * time.Second
 )
-
-var peerNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 type peersFile struct {
 	Peers []struct {
@@ -69,9 +68,8 @@ func LoadPeers(path string, names []string, getenv func(string) string) ([]Peer,
 		fail := func(why string) ([]Peer, error) {
 			return nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: agent %q: %s", p.Name, why)
 		}
-		// "human" is how the specs call the user, so an agent must not look like them.
-		if !peerNameRe.MatchString(p.Name) || p.Name == "human" || known[p.Name] {
-			return fail("names must be different, of lowercase letters, digits and -, and not claude or human")
+		if !config.ValidAgentName(p.Name) || known[p.Name] {
+			return fail("names must be different, of lowercase letters, digits and -, not claude, and without a word for the user such as human or admin")
 		}
 		known[p.Name] = true
 		peer := Peer{

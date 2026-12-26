@@ -22,7 +22,7 @@
   .pane { min-width: 0; background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
   .top { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border); }
   .top h1 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
-  .top a.go { font-size: 14px; white-space: nowrap; }
+  .top a.go { font-size: 14px; white-space: nowrap; } .top nav { display: flex; gap: 16px; }
   .who { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); }
   .who span { white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
   .pane .banner { margin: 12px 12px 0; }
@@ -96,7 +96,7 @@
 <section id="stale" class="stale" role="status" hidden></section>
 {{with .View}}<div class="panes{{if .Chosen}} chosen{{end}}">
 <div class="pane listing" id="list" data-live>
-  <div class="top"><h1>受信箱</h1><a class="go" id="to-agents" href="/ui/mailbox/agents">相手と設定</a></div>
+  <div class="top"><h1>受信箱</h1><nav><a class="go" id="to-board" href="/ui/mailbox/board">掲示板</a><a class="go" id="to-agents" href="/ui/mailbox/agents">相手と設定</a></nav></div>
   <div class="who">{{range .Agents}}<span title="{{if not .Access}}まだつながっていません{{else if .LastSeen.IsZero}}gateway の起動後はまだ来ていません{{else}}つながっています{{end}}"><i class="dot {{.Dot}}"></i>{{.Name}}</span>{{end}}</div>
   {{if not .StoppedAt.IsZero}}<form class="banner" method="post" action="/ui/mailbox/resume">
     <span>{{template "time" .StoppedAt}} から、すべてのやり取りを止めています。</span>

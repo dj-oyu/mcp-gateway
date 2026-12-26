@@ -112,7 +112,7 @@ func TestE2E_LettersBetweenAgents(t *testing.T) {
 			t.Fatalf("schema of %v", m["name"])
 		}
 	}
-	if names != "send wait reply show " {
+	if names != "send wait reply show board board_write " {
 		t.Fatalf("tools = %s", names)
 	}
 	refused := text(rpc("/agents/mcp", key, "tools/call", map[string]any{"name": "mcp_exec", "arguments": map[string]any{"command": "ls /mcp"}}), true)
