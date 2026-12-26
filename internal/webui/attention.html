@@ -63,7 +63,7 @@
     .row, .axis { grid-template-columns: 1fr; } .axis > span { display: none; }
     .legend { margin-left: 0; } .ticks { font-size: 10px; }
   }
-  {{if .Mail}}{{template "mail-style"}}{{template "board-style"}}{{end}}
+  {{if .Mail}}{{template "mail-style"}}{{end}}
 </style>
 </head>
 <body{{if .Mail}} class="{{.Active}}"{{end}}>
@@ -75,7 +75,7 @@
   <a href="/ui/mailbox"{{if .Mail}} aria-current="page"{{end}}>受信箱</a>
   <a class="console" href="/ui/">MCP Gateway Console</a>
 </header>
-<main{{if .Mail}} data-src="{{.Src}}" data-every="3"{{end}}>
+<main>
 {{end}}
 
 {{define "foot"}}</main>
@@ -101,9 +101,6 @@
   // that is being filled in, is never touched.
   const parts = () => [...document.querySelectorAll('[data-live]')], stale = document.getElementById('stale');
   if (!parts().length) return;
-  const main = document.querySelector('main');
-  // A page that answers a form has the address of the form, which cannot be fetched.
-  const src = () => main.dataset.src || location.href;
   let last = new Date(), busy = false;
   const scroller = p => ['auto', 'scroll'].includes(getComputedStyle(p).overflowY) ? p : document.scrollingElement;
   const held = p => {
@@ -124,7 +121,7 @@
     if (busy || document.hidden) return;
     busy = true;
     try {
-      const res = await fetch(src(), { redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      const res = await fetch(location.href, { redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (res.type === 'opaqueredirect') { location.reload(); return; } // signed out
       if (!res.ok) throw new Error(res.status);
       const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
@@ -138,17 +135,15 @@
       document.title = doc.title;
       last = new Date();
       stale.hidden = true;
-      document.dispatchEvent(new Event('live'));
     } catch {
       stale.textContent = '更新できていません。下の内容は ' + clock(last) + ' 時点のものです。';
       stale.hidden = false;
     } finally { busy = false; }
   }
-  setInterval(refresh, (main.dataset.every || 10) * 1000);
+  setInterval(refresh, 10000);
   document.addEventListener('visibilitychange', refresh);
 })();
 </script>
-{{if .Mail}}{{template "mail-script" .}}{{end}}
 </body>
 </html>
 {{end}}

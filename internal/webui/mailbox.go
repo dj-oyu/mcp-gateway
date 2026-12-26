@@ -4,12 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"hash/fnv"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
-	"unicode/utf8"
 
 	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
 	"github.com/dj-oyu/mcp-gateway/internal/store"
@@ -19,9 +16,6 @@ const (
 	mailboxListSize = 100
 	wakeListSize    = 20
 	snippetRunes    = 90
-
-	mailboxPath = "/ui/mailbox"
-	agentsPath  = "/ui/mailbox/agents"
 )
 
 var letterKinds = map[string]string{"request": "依頼", "notice": "お知らせ"}
@@ -40,79 +34,39 @@ var wakeWays = map[string]string{mailbox.DeliveryEvents: "MCP Events", mailbox.D
 var messageKinds = map[string]string{"progress": "途中経過", "question": "質問", "answer": "質問への答え"}
 
 func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+mailboxScriptPath, s.handleMailboxScript)
 	s.registerBoardRoutes(mux)
-	mux.HandleFunc("GET "+mailboxPath, s.signedIn(func(w http.ResponseWriter, r *http.Request, sess store.UISession) {
-		s.renderMailbox(w, r, sess, "")
-	}))
-	mux.HandleFunc("GET /ui/mailbox/letters/{id}", s.signedIn(func(w http.ResponseWriter, r *http.Request, sess store.UISession) {
-		s.renderMailbox(w, r, sess, r.PathValue("id"))
-	}))
-	mux.HandleFunc("GET "+agentsPath, s.signedIn(func(w http.ResponseWriter, r *http.Request, sess store.UISession) {
-		s.renderAgents(w, r, sess, http.StatusOK, agentsView{})
-	}))
-	mux.HandleFunc("POST /ui/mailbox/letters/{id}/cancel", s.mailboxAction(letterPath, func(r *http.Request) error {
+	s.mailboxPage(mux, "", func(r *http.Request) (any, error) { return s.inbox(r.Context(), "") })
+	s.mailboxPage(mux, "/letters/{id}", func(r *http.Request) (any, error) { return s.inbox(r.Context(), r.PathValue("id")) })
+	s.mailboxPage(mux, "/agents", func(r *http.Request) (any, error) { return s.agentsPage(r.Context()) })
+
+	mux.HandleFunc("POST /ui/mailbox/letters/{id}/cancel", s.mailboxAction(func(r *http.Request) error {
 		return s.box.Cancel(r.Context(), r.PathValue("id"))
 	}))
 	mux.HandleFunc("POST /ui/mailbox/keys", s.handleAgentKeyIssue)
-	mux.HandleFunc("POST /ui/mailbox/keys/{id}/revoke", s.mailboxAction(toAgents, func(r *http.Request) error {
+	mux.HandleFunc("POST /ui/mailbox/keys/{id}/revoke", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RevokeKey(r.Context(), r.PathValue("id"))
 	}))
-	mux.HandleFunc("POST /ui/mailbox/connections/{id}/revoke", s.mailboxAction(toAgents, func(r *http.Request) error {
+	mux.HandleFunc("POST /ui/mailbox/connections/{id}/revoke", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RevokeConnection(r.Context(), r.PathValue("id"))
 	}))
-	mux.HandleFunc("POST /ui/mailbox/starts", s.handleStartSet)
-	mux.HandleFunc("POST /ui/mailbox/starts/remove", s.mailboxAction(toAgents, func(r *http.Request) error {
+	// Neither the URL nor the token is ever sent back.
+	mux.HandleFunc("POST /ui/mailbox/starts", s.mailboxAction(func(r *http.Request) error {
+		return s.box.SetStart(r.Context(), r.PostFormValue("agent"), r.PostFormValue("url"), r.PostFormValue("token"))
+	}))
+	mux.HandleFunc("POST /ui/mailbox/starts/remove", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RemoveStart(r.Context(), r.PostFormValue("agent"))
 	}))
 	for path, allowed := range map[string]bool{"allow": true, "remove": false} {
-		mux.HandleFunc("POST /ui/mailbox/hosts/"+path, s.mailboxAction(toAgents, func(r *http.Request) error {
+		mux.HandleFunc("POST /ui/mailbox/hosts/"+path, s.mailboxAction(func(r *http.Request) error {
 			return s.box.SetCallbackHost(r.Context(), r.PostFormValue("agent"), r.PostFormValue("host"), allowed)
 		}))
 	}
-	mux.HandleFunc("POST /ui/mailbox/stop", s.mailboxAction(toAgents, func(r *http.Request) error {
-		return s.box.SetStopped(r.Context(), true)
-	}))
-	mux.HandleFunc("POST /ui/mailbox/resume", s.mailboxAction(func(*http.Request) string { return mailboxPath }, func(r *http.Request) error {
-		return s.box.SetStopped(r.Context(), false)
-	}))
-}
-
-func toAgents(*http.Request) string { return agentsPath }
-
-func letterPath(r *http.Request) string { return "/ui/mailbox/letters/" + r.PathValue("id") }
-
-// mailboxAction is a button that ends on a page again.
-func (s *Server) mailboxAction(then func(*http.Request) string, do func(*http.Request) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := s.authorizePost(w, r); !ok {
-			return
-		}
-		err := do(r)
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		if err != nil {
-			uiError(w, err)
-			return
-		}
-		http.Redirect(w, r, then(r), http.StatusSeeOther)
+	for path, stopped := range map[string]bool{"stop": true, "resume": false} {
+		mux.HandleFunc("POST /ui/mailbox/"+path, s.mailboxAction(func(r *http.Request) error {
+			return s.box.SetStopped(r.Context(), stopped)
+		}))
 	}
-}
-
-// initial and tint make the round mark of an agent.
-func initial(name string) string {
-	r, _ := utf8.DecodeRuneInString(name)
-	return strings.ToUpper(string(r))
-}
-
-func tint(name string) int {
-	if name == mailbox.Claude {
-		return 0
-	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(name))
-	return 1 + int(h.Sum32()%5)
 }
 
 // --- the letters ---
@@ -142,67 +96,91 @@ func status(l store.MailboxLetter) (text, tone string) {
 
 // said is one thing that somebody wrote.
 type said struct {
-	By, Label, Tone, Body string
-	At                    time.Time
-	Note                  string // who has read it
-	NoteAt                time.Time
+	By     string `json:"by"`
+	Label  string `json:"label"`
+	Tone   string `json:"tone,omitempty"`
+	Body   string `json:"body"`
+	At     string `json:"at"`
+	Note   string `json:"note,omitempty"` // who has read it
+	NoteAt string `json:"noteAt,omitempty"`
 }
 
 type letterView struct {
-	store.MailboxLetter
-	Status, Tone string
-	Said         []said
+	ID           string `json:"id"`
+	Conversation string `json:"conversation"`
+	Subject      string `json:"subject"`
+	Status       string `json:"status"`
+	Tone         string `json:"tone"`
+	Open         bool   `json:"open"` // it can still be cancelled
+	CreatedAt    string `json:"createdAt"`
+	ExpiresAt    string `json:"expiresAt"`
+	Returns      int    `json:"returns"`
+	Hop          int    `json:"hop"`
+	Said         []said `json:"said"`
 }
 
 func viewLetter(l store.MailboxLetter) letterView {
-	v := letterView{MailboxLetter: l}
+	v := letterView{ID: l.LetterID, Conversation: l.ConversationID, Subject: l.Subject, Open: l.Open(),
+		CreatedAt: iso(l.CreatedAt), ExpiresAt: iso(l.ExpiresAt), Returns: l.Returns, Hop: l.Hop}
 	v.Status, v.Tone = status(l)
-	first := said{By: l.Sender, Label: letterKinds[l.Kind], Body: l.Body, At: l.CreatedAt}
+	first := said{By: l.Sender, Label: letterKinds[l.Kind], Body: l.Body, At: iso(l.CreatedAt)}
 	if !l.ReceivedAt.IsZero() {
-		first.Note, first.NoteAt = l.Recipient+" が受け取り", l.ReceivedAt
+		first.Note, first.NoteAt = l.Recipient+" が受け取り", iso(l.ReceivedAt)
 	}
 	v.Said = append(v.Said, first)
 	for _, m := range l.Messages {
-		e := said{By: m.Author, Label: messageKinds[m.Kind], Body: m.Body, At: m.At}
+		e := said{By: m.Author, Label: messageKinds[m.Kind], Body: m.Body, At: iso(m.At)}
 		if m.Kind == "question" {
 			e.Tone = "blocked"
 		}
 		v.Said = append(v.Said, e)
 	}
 	if l.State == "replied" {
-		e := said{By: l.Recipient, Label: "返事: " + cmp.Or(replyOutcomes[l.ReplyOutcome], l.ReplyOutcome), Tone: v.Tone, Body: l.ReplyBody, At: l.RepliedAt}
+		e := said{By: l.Recipient, Label: "返事: " + cmp.Or(replyOutcomes[l.ReplyOutcome], l.ReplyOutcome), Tone: v.Tone, Body: l.ReplyBody, At: iso(l.RepliedAt)}
 		if e.Note = l.Sender + " はまだ読んでいません"; !l.ReplyReadAt.IsZero() {
-			e.Note, e.NoteAt = l.Sender+" が読んだ", l.ReplyReadAt
+			e.Note, e.NoteAt = l.Sender+" が読んだ", iso(l.ReplyReadAt)
 		}
 		v.Said = append(v.Said, e)
 	}
 	return v
 }
 
-// thread is a line of the list: the letters that belong together, as the newest one stands.
-type thread struct {
-	letterView
-	Last     said
-	Snippet  string
-	Selected bool
+func (l letterView) last() said { return l.Said[len(l.Said)-1] }
+
+// threadRow is a line of the list: the letters that belong together, as the newest one stands.
+type threadRow struct {
+	ID      string `json:"id"` // of the conversation
+	Letter  string `json:"letter"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Subject string `json:"subject"`
+	By      string `json:"by"`
+	Snippet string `json:"snippet"`
+	At      string `json:"at"`
+	Status  string `json:"status"`
+	Tone    string `json:"tone"`
 }
 
 type threadView struct {
-	ID      string
-	Subject string
-	Between []string
-	Letters []letterView
-	Last    time.Time
+	ID      string       `json:"id"`
+	Subject string       `json:"subject"`
+	Between []string     `json:"between"`
+	Letters []letterView `json:"letters"`
+	Last    string       `json:"last"`
 }
 
-type mailboxView struct {
-	StoppedAt time.Time
-	Agents    []agentView
-	Asking    int // agents that wait for a permission
-	Threads   []thread
-	More      bool
-	Open      *threadView
-	Chosen    bool // the human asked for this one. Otherwise it is the newest, for a wide screen.
+type agentDot struct {
+	Name string `json:"name"`
+	Dot  string `json:"dot"`
+}
+
+type inboxView struct {
+	StoppedAt string      `json:"stoppedAt"`
+	Agents    []agentDot  `json:"agents"`
+	Asking    int         `json:"asking"` // hosts that wait for a permission
+	Threads   []threadRow `json:"threads"`
+	More      bool        `json:"more"`
+	Open      *threadView `json:"open"` // that of the given letter, or else the newest
 }
 
 func snippet(body string) string {
@@ -213,7 +191,7 @@ func snippet(body string) string {
 	return string(line)
 }
 
-func (s *Server) threads(ctx context.Context) (out []thread, more bool, err error) {
+func (s *Server) threads(ctx context.Context) (out []threadRow, more bool, err error) {
 	letters, err := s.box.Letters(ctx, mailboxListSize+1)
 	if err != nil {
 		return nil, false, err
@@ -222,6 +200,7 @@ func (s *Server) threads(ctx context.Context) (out []thread, more bool, err erro
 		letters, more = letters[:mailboxListSize], true
 	}
 	known := make(map[string]bool)
+	out = []threadRow{}
 	for _, l := range letters { // newest first
 		if known[l.ConversationID] {
 			continue
@@ -234,12 +213,12 @@ func (s *Server) threads(ctx context.Context) (out []thread, more bool, err erro
 				return nil, false, err
 			}
 		}
-		t := thread{letterView: viewLetter(l)}
-		t.Last = t.Said[len(t.Said)-1]
-		t.Snippet = snippet(t.Last.Body)
-		out = append(out, t)
+		v := viewLetter(l)
+		last := v.last()
+		out = append(out, threadRow{ID: v.Conversation, Letter: v.ID, From: l.Sender, To: l.Recipient, Subject: v.Subject,
+			By: last.By, Snippet: snippet(last.Body), At: last.At, Status: v.Status, Tone: v.Tone})
 	}
-	slices.SortStableFunc(out, func(a, b thread) int { return b.Last.At.Compare(a.Last.At) })
+	slices.SortStableFunc(out, func(a, b threadRow) int { return cmp.Compare(b.At, a.At) })
 	return out, more, nil
 }
 
@@ -255,110 +234,115 @@ func (s *Server) openThread(ctx context.Context, conversation string) (*threadVi
 	for _, l := range letters {
 		lv := viewLetter(l)
 		v.Letters = append(v.Letters, lv)
-		if at := lv.Said[len(lv.Said)-1].At; at.After(v.Last) {
-			v.Last = at
-		}
+		v.Last = max(v.Last, lv.last().At)
 	}
 	return v, nil
 }
 
-// renderMailbox shows the list and one conversation: that of the given letter, or the newest.
-func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess store.UISession, letterID string) {
-	ctx := r.Context()
-	fail := func(err error) {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		uiError(w, err)
-	}
-	v := mailboxView{Chosen: letterID != ""}
-	var conversation string
-	if v.Chosen {
-		l, err := s.box.Letter(ctx, letterID)
-		if err != nil {
-			fail(err)
-			return
-		}
-		conversation = l.ConversationID
-	}
+// inbox is the list and one conversation. With a letter that does not exist it is the list alone,
+// together with ErrNotFound.
+func (s *Server) inbox(ctx context.Context, letterID string) (any, error) {
+	var v inboxView
 	var err error
 	if v.Threads, v.More, err = s.threads(ctx); err != nil {
-		fail(err)
-		return
+		return nil, err
 	}
-	if !v.Chosen && len(v.Threads) > 0 {
-		conversation = v.Threads[0].ConversationID
+	var conversation string
+	var missing error
+	if letterID != "" {
+		l, err := s.box.Letter(ctx, letterID)
+		if missing = err; err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		conversation = l.ConversationID
+	} else if len(v.Threads) > 0 {
+		conversation = v.Threads[0].ID
 	}
 	if conversation != "" {
 		if v.Open, err = s.openThread(ctx, conversation); err != nil {
-			fail(err)
-			return
+			return nil, err
 		}
 	}
-	for i := range v.Threads {
-		v.Threads[i].Selected = v.Threads[i].ConversationID == conversation
+	at, err := s.box.StoppedAt(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if v.StoppedAt, err = s.box.StoppedAt(ctx); err != nil {
-		fail(err)
-		return
+	v.StoppedAt = iso(at)
+	agents, err := s.agents(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if v.Agents, err = s.agents(ctx); err != nil {
-		fail(err)
-		return
-	}
-	for _, a := range v.Agents {
+	for _, a := range agents {
+		v.Agents = append(v.Agents, agentDot{a.Name, a.Dot})
 		for _, h := range a.Hosts {
 			if !h.Allowed {
 				v.Asking++
 			}
 		}
 	}
-	renderPage(w, sess, http.StatusOK, "mailbox", page{Title: "受信箱", View: v, Mail: true})
+	return v, missing
 }
 
 // --- the agents and their access ---
 
+// The views name what the screen shows, field by field. Callback addresses, secrets and hashes are
+// in the structs of the store and must not get here.
+
+type subscriptionView struct {
+	Name        string `json:"name"`
+	ExpiresAt   string `json:"expiresAt"`
+	DeliveredAt string `json:"deliveredAt"`
+	Failed      string `json:"failed"` // why the last try went wrong
+}
+
 type hostView struct {
-	store.MailboxCallbackHost
-	Subscriptions []store.MailboxSubscription
+	Host          string             `json:"host"`
+	Allowed       bool               `json:"allowed"`
+	Subscriptions []subscriptionView `json:"subscriptions"`
+}
+
+type keyView struct {
+	ID        string `json:"id"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type connectionView struct {
+	ID        string `json:"id"`
+	Client    string `json:"client"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type startView struct {
+	Host  string `json:"host"`
+	Added bool   `json:"added"` // the agent is registered only through this entry
 }
 
 type agentView struct {
-	Name        string
-	Title       string
-	Own         bool // Claude, which needs neither a key nor a login here
-	Key         *store.MailboxAgentKey
-	Connections []store.MailboxConnection // made by an OAuth login
-	LastSeen    time.Time
-	Start       *mailbox.Start // the gateway calls its URL
-	Hosts       []hostView     // where it wants its news by MCP Events
+	Name        string           `json:"name"`
+	Title       string           `json:"title"`
+	Own         bool             `json:"own"` // Claude, which needs neither a key nor a login here
+	Dot         string           `json:"dot"` // in use, ready but not seen since the start, or without access
+	Key         *keyView         `json:"key"`
+	Connections []connectionView `json:"connections"` // made by an OAuth login
+	LastSeen    string           `json:"lastSeen"`
+	Start       *startView       `json:"start"` // the gateway calls its URL
+	Hosts       []hostView       `json:"hosts"` // where it wants its news by MCP Events
 }
 
-// Access reports whether the agent can use the mailbox at all.
-func (a agentView) Access() bool { return a.Own || a.Key != nil || len(a.Connections) > 0 }
-
-// Dot is the color of the agent: in use, ready but not seen since the start, or without access.
-func (a agentView) Dot() string {
-	switch {
-	case !a.Access():
-		return "off"
-	case a.LastSeen.IsZero():
-		return "ready"
-	}
-	return "on"
+type wakeView struct {
+	Seq     int64  `json:"id"`
+	Agent   string `json:"agent"`
+	Way     string `json:"way"`
+	Outcome string `json:"outcome"`
+	Letter  string `json:"letter"`
+	At      string `json:"at"`
 }
 
 type agentsView struct {
-	StoppedAt     time.Time
-	Agents        []agentView
-	Wakes         []store.MailboxWake
-	Issuer, Error string
-	NewAgent      string
-	NewKey        string // in this response only
-	Registered    bool   // some agent has a start URL
-	StartAgent    string // what was typed into a form that was refused; never the URL or the token
-	StartError    string
+	StoppedAt string      `json:"stoppedAt"`
+	Agents    []agentView `json:"agents"`
+	Wakes     []wakeView  `json:"wakes"`
+	Issuer    string      `json:"issuer"`
 }
 
 // agents lists everyone who can have letters, Claude first.
@@ -383,97 +367,90 @@ func (s *Server) agents(ctx context.Context) ([]agentView, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []agentView{{Name: mailbox.Claude, Title: "この gateway につながっている Claude", Own: true, LastSeen: s.box.LastSeen(mailbox.Claude)}}
+	out := []agentView{{Name: mailbox.Claude, Title: "この gateway につながっている Claude", Own: true, Dot: "on", LastSeen: iso(s.box.LastSeen(mailbox.Claude))}}
+	if out[0].LastSeen == "" {
+		out[0].Dot = "ready"
+	}
 	for _, p := range s.box.Peers() {
-		a := agentView{Name: p.Name, Title: p.Title, LastSeen: s.box.LastSeen(p.Name)}
-		for i := range keys {
-			if keys[i].Agent == a.Name {
-				a.Key = &keys[i]
+		a := agentView{Name: p.Name, Title: p.Title, LastSeen: iso(s.box.LastSeen(p.Name))}
+		for _, k := range keys {
+			if k.Agent == a.Name {
+				a.Key = &keyView{k.KeyID, iso(k.CreatedAt)}
 			}
 		}
 		for _, c := range conns {
 			if c.Agent == a.Name {
-				a.Connections = append(a.Connections, c)
+				a.Connections = append(a.Connections, connectionView{c.ID, c.ClientName, iso(c.CreatedAt)})
 			}
 		}
-		for i := range starts {
-			if starts[i].Agent == a.Name {
-				a.Start = &starts[i]
+		for _, st := range starts {
+			if st.Agent == a.Name {
+				a.Start = &startView{st.Host, st.Added}
 			}
 		}
 		for _, h := range hosts {
 			if h.Agent != a.Name {
 				continue
 			}
-			hv := hostView{MailboxCallbackHost: h}
+			hv := hostView{Host: h.Host, Allowed: h.Allowed}
 			for _, b := range subs {
 				if b.Agent == h.Agent && mailbox.CallbackHost(b.URL) == h.Host {
-					hv.Subscriptions = append(hv.Subscriptions, b)
+					sv := subscriptionView{Name: eventNames[b.Name], ExpiresAt: iso(b.ExpiresAt), DeliveredAt: iso(b.DeliveredAt)}
+					if !b.FailedAt.IsZero() {
+						sv.Failed = wakeOutcomes[b.LastError]
+					}
+					hv.Subscriptions = append(hv.Subscriptions, sv)
 				}
 			}
 			a.Hosts = append(a.Hosts, hv)
+		}
+		switch {
+		case a.Key == nil && len(a.Connections) == 0:
+			a.Dot = "off"
+		case a.LastSeen == "":
+			a.Dot = "ready"
+		default:
+			a.Dot = "on"
 		}
 		out = append(out, a)
 	}
 	return out, nil
 }
 
-func (s *Server) renderAgents(w http.ResponseWriter, r *http.Request, sess store.UISession, status int, v agentsView) {
-	ctx := r.Context()
-	var err error
-	if v.StoppedAt, err = s.box.StoppedAt(ctx); err != nil {
-		uiError(w, err)
-		return
+func (s *Server) agentsPage(ctx context.Context) (any, error) {
+	v := agentsView{Issuer: s.issuer}
+	at, err := s.box.StoppedAt(ctx)
+	if err != nil {
+		return nil, err
 	}
+	v.StoppedAt = iso(at)
 	if v.Agents, err = s.agents(ctx); err != nil {
-		uiError(w, err)
-		return
+		return nil, err
 	}
-	v.Registered = slices.ContainsFunc(v.Agents, func(a agentView) bool { return a.Start != nil })
-	if v.Wakes, err = s.box.Wakes(ctx, wakeListSize); err != nil {
-		uiError(w, err)
-		return
+	wakes, err := s.box.Wakes(ctx, wakeListSize)
+	if err != nil {
+		return nil, err
 	}
-	v.Issuer = s.issuer
-	renderPage(w, sess, status, "mailbox-agents", page{Title: "受信箱の相手と設定", View: v, Mail: true, Src: agentsPath})
+	for _, k := range wakes {
+		v.Wakes = append(v.Wakes, wakeView{k.Seq, k.Agent, wakeWays[k.Via], wakeOutcomes[k.Outcome], k.LetterID, iso(k.At)})
+	}
+	return v, nil
 }
 
+// handleAgentKeyIssue is the only answer that ever holds a key.
 func (s *Server) handleAgentKeyIssue(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.authorizePost(w, r)
-	if !ok {
-		return
-	}
-	v := agentsView{NewAgent: r.PostFormValue("agent")}
-	key, err := s.box.IssueKey(r.Context(), v.NewAgent)
-	status := http.StatusOK
-	switch {
-	case err == nil:
-		v.NewKey = key
-	case errors.Is(err, mailbox.ErrUnknownPeer):
-		status, v.Error = http.StatusBadRequest, err.Error()
-	case errors.Is(err, store.ErrMailboxAgentKeyTaken):
-		status, v.Error = http.StatusConflict, "鍵は発行済みです。発行し直すときは、先に今の鍵を止めてください"
-	default:
-		uiError(w, err)
-		return
-	}
-	s.renderAgents(w, r, sess, status, v)
-}
-
-// handleStartSet registers or replaces a start URL. Neither the URL nor the token is ever sent back.
-func (s *Server) handleStartSet(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.authorizePost(w, r)
-	if !ok {
+	if _, ok := s.authorizePost(w, r); !ok {
 		return
 	}
 	agent := r.PostFormValue("agent")
-	err := s.box.SetStart(r.Context(), agent, r.PostFormValue("url"), r.PostFormValue("token"))
-	var wrong mailbox.StartError
+	key, err := s.box.IssueKey(r.Context(), agent)
 	switch {
 	case err == nil:
-		http.Redirect(w, r, agentsPath, http.StatusSeeOther)
-	case errors.As(err, &wrong):
-		s.renderAgents(w, r, sess, http.StatusBadRequest, agentsView{StartAgent: agent, StartError: wrong.Error()})
+		writeJSON(w, http.StatusOK, map[string]string{"agent": agent, "key": key})
+	case errors.Is(err, mailbox.ErrUnknownPeer):
+		refuse(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrMailboxAgentKeyTaken):
+		refuse(w, http.StatusConflict, "鍵は発行済みです。発行し直すときは、先に今の鍵を止めてください")
 	default:
 		uiError(w, err)
 	}

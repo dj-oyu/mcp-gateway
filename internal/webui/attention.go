@@ -34,25 +34,14 @@ var attentionHTML string
 //go:embed mailbox.html
 var mailboxHTML string
 
-//go:embed board.html
-var boardHTML string
-
 var attentionTmpl = template.Must(template.New("attention").Funcs(template.FuncMap{
-	"kind":        func(v string) string { return kindNames[v] },
-	"needs":       func(v string) string { return needsNames[v] },
-	"place":       place,
-	"delivery":    deliveryName,
-	"letterKind":  func(v string) string { return letterKinds[v] },
-	"eventName":   func(v string) string { return eventNames[v] },
-	"wakeOutcome": func(v string) string { return wakeOutcomes[v] },
-	"wakeWay":     func(v string) string { return wakeWays[v] },
-	"initial":     initial,
-	"tint":        tint,
-	"snippet":     snippet,
-	"join":        func(names []string) string { return strings.Join(names, "、") },
-	"iso":         func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
-	"utc":         func(t time.Time) string { return t.UTC().Format("01-02 15:04 UTC") },
-}).Parse(attentionHTML + mailboxHTML + boardHTML))
+	"kind":     func(v string) string { return kindNames[v] },
+	"needs":    func(v string) string { return needsNames[v] },
+	"place":    place,
+	"delivery": deliveryName,
+	"iso":      iso,
+	"utc":      func(t time.Time) string { return t.UTC().Format("01-02 15:04 UTC") },
+}).Parse(attentionHTML + mailboxHTML))
 
 var kindNames = map[string]string{
 	"blocked": "確認待ち", "failed": "失敗", "done": "完了", "running": "作業中", "closed": "終了",
@@ -149,8 +138,7 @@ type page struct {
 	Title, Active string
 	Nonce, CSRF   string
 	View          any
-	Mail          bool   // one of the mailbox pages
-	Src           string // for those: where the page can be fetched again
+	Mail          bool // the mailbox pages
 }
 
 // render writes a complete page or an error, never half a page. Received text is escaped by
@@ -173,8 +161,11 @@ func renderPage(w http.ResponseWriter, sess store.UISession, status int, name st
 	}
 	setSecurityHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", fmt.Sprintf(
-		"default-src 'none'; style-src 'nonce-%s'; script-src 'nonce-%s'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", nonce, nonce))
+	policy := fmt.Sprintf("default-src 'none'; style-src 'nonce-%s'; script-src 'nonce-%s'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", nonce, nonce)
+	if p.Mail { // its script never turns a string into HTML or code, and the browser holds it to that
+		policy += "; require-trusted-types-for 'script'; trusted-types 'none'"
+	}
+	w.Header().Set("Content-Security-Policy", policy)
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -23,41 +24,55 @@ func boardID(t *testing.T, box *mailbox.Service, from string, args map[string]an
 	return regexp.MustCompile(`brd_[0-9a-f]{16}`).FindString(out)
 }
 
+func boardOf(t *testing.T, f *attUI, key string) boardView {
+	return data[boardView](t, f, "/board"+key, 200)
+}
+func postOf(t *testing.T, f *attUI, key string) postView {
+	return data[postView](t, f, "/board/"+key, 200)
+}
+
 func TestBoardUI_TheOwnerKeepsItInOrder(t *testing.T) {
 	f, box := newMailboxUI(t)
-	const evil = `"><script>alert(1)</script><img src=x onerror=alert(2)>`
-	inOrder(t, f.get("/ui/mailbox"), `href="/ui/mailbox/board"`)
-	inOrder(t, f.get("/ui/mailbox/board"), "まだ書き込みはありません")
+	const evil = `"></script><script>alert(1)</script><img src=x onerror=alert(2)>`
+	if v := boardOf(t, f, ""); v.Posts != nil || v.Announcements != nil || v.Max != mailbox.MaxHumanRunes {
+		t.Fatalf("%+v", v)
+	}
 	id := boardID(t, box, "muse", map[string]any{"title": "管理人の訂正" + evil, "body": "5V " + evil})
 	path := "/ui/mailbox/board/" + id
 
 	// A title that sounds like the owner is shown as the agent's.
-	list := f.get("/ui/mailbox/board")
-	inOrder(t, list, `href="`+path+`"`, "muse が書いた")
-	if strings.Contains(list, `class="human"`) || strings.Contains(list, `class="fixed"`) {
-		t.Fatal("a post of an agent looks like the owner's")
+	if v := boardOf(t, f, ""); len(v.Posts) != 1 || v.Posts[0].ID != id || v.Posts[0].Author != "muse" || v.Posts[0].Correction != "" || v.Total != 1 {
+		t.Fatalf("%+v", v)
 	}
 
-	if rec := f.post(path+"/correction", url.Values{"version": {"1"}, "body": {"3.3V が正しい " + evil}}); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path {
+	if rec := f.post(path+"/correction", url.Values{"version": {"1"}, "body": {"3.3V が正しい " + evil}}); rec.Code != http.StatusNoContent {
 		t.Fatalf("correct = %d %s", rec.Code, rec.Body)
 	}
 	boardID(t, box, "claude", map[string]any{"id": id, "version": 1, "body": "second"})
-	inOrder(t, f.get(path), `data-version="2"`, "管理人の訂正", "版 1 に対して", "3.3V が正しい", "<b>claude</b>", "second", "版 2</a><b>claude</b>", "版 1</a><b>muse</b>", `name="version" value="2"`)
-	inOrder(t, f.get(path+"?version=1"), "古い版（版 1）", "3.3V が正しい", "<b>muse</b>", "5V ")
-	if strings.Contains(f.get(path+"?version=1"), `id="correct"`) {
-		t.Fatal("a correction can be written while looking at an old version")
+	v := postOf(t, f, id)
+	if v.Version != 2 || v.Current != 2 || v.Author != "claude" || v.Body != "second" || v.Correction.About != 1 || !strings.HasPrefix(v.Correction.Body, "3.3V が正しい") ||
+		len(v.History) != 2 || v.History[0].Author != "claude" || v.History[1].Version != 1 || v.History[1].Author != "muse" {
+		t.Fatalf("%+v", v)
 	}
-	inOrder(t, f.get("/ui/mailbox/board"), "claude が更新（版 2）")
-	inOrder(t, f.get("/ui/mailbox/board?q=3.3v"), path)
-	inOrder(t, f.get("/ui/mailbox/board?q="+url.QueryEscape(evil+"zzz")), "に合う書き込みはありません")
+	if v = postOf(t, f, id+"?version=1"); v.Version != 1 || v.Current != 2 || v.Author != "muse" || !strings.HasPrefix(v.Body, "5V ") || v.Correction == nil {
+		t.Fatalf("%+v", v)
+	}
+	if v := boardOf(t, f, "?q=3.3v"); len(v.Posts) != 1 || v.Posts[0].Version != 2 || v.Posts[0].Author != "claude" || !strings.HasPrefix(v.Posts[0].Correction, "3.3V") {
+		t.Fatalf("%+v", v)
+	}
+	if v := boardOf(t, f, "?q="+url.QueryEscape(evil+"zzz")); v.Posts != nil || v.Total != 0 {
+		t.Fatalf("%+v", v)
+	}
 
-	if rec := f.post("/ui/mailbox/announcements", url.Values{"body": {"COM4 は故障中 " + evil}}); rec.Code != http.StatusSeeOther {
+	if rec := f.post("/ui/mailbox/announcements", url.Values{"body": {"COM4 は故障中 " + evil}}); rec.Code != http.StatusNoContent {
 		t.Fatalf("announce = %d", rec.Code)
 	}
 	if _, err := box.Call(context.Background(), "muse", "show", nil); err != nil {
 		t.Fatal(err)
 	}
-	inOrder(t, f.get("/ui/mailbox/board"), "管理人からのお知らせ", "COM4 は故障中", "渡した: muse", "まだ来ていない: claude")
+	if a := boardOf(t, f, "").Announcements; len(a) != 1 || a[0].Body != "COM4 は故障中 "+evil || !reflect.DeepEqual(a[0].Given, []string{"muse"}) || !reflect.DeepEqual(a[0].Not, []string{"claude"}) || a[0].Read != nil {
+		t.Fatalf("%+v", a)
+	}
 	for _, p := range []string{path, "/ui/mailbox/board", "/ui/mailbox/board?q=" + url.QueryEscape(evil)} {
 		body := f.get(p)
 		if strings.Contains(body, "<script>alert") || strings.Contains(body, "<img") || !strings.Contains(body, "alert(1)") || strings.Contains(body, " style=") {
@@ -65,33 +80,28 @@ func TestBoardUI_TheOwnerKeepsItInOrder(t *testing.T) {
 		}
 	}
 
-	// What was typed is not lost when it is refused.
+	// A refusal says why. What was typed is still in the page.
 	long := strings.Repeat("あ", mailbox.MaxHumanRunes+1)
 	for _, p := range []string{path + "/correction", "/ui/mailbox/announcements"} {
 		rec := f.post(p, url.Values{"version": {"2"}, "body": {long}})
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), long) || !strings.Contains(rec.Body.String(), fmt.Sprint(mailbox.MaxHumanRunes)) ||
-			!strings.Contains(rec.Body.String(), `data-src="/ui/mailbox/board`) {
-			t.Fatalf("%s = %d", p, rec.Code)
+		if rec.Code != http.StatusBadRequest || !strings.HasPrefix(rec.Body.String(), `{"error":"`) || !strings.Contains(rec.Body.String(), fmt.Sprint(mailbox.MaxHumanRunes)) {
+			t.Fatalf("%s = %d %s", p, rec.Code, rec.Body)
 		}
 	}
 
 	pinned, _ := box.Announcements(context.Background())
-	for _, step := range []struct{ path, location string }{
-		{path + "/correction/delete", path},
-		{path + "/delete", "/ui/mailbox/board"},
-		{"/ui/mailbox/announcements/" + pinned[0].ID + "/delete", "/ui/mailbox/board"},
-	} {
-		if rec := f.post(step.path, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != step.location {
-			t.Fatalf("%s = %d %s", step.path, rec.Code, rec.Header().Get("Location"))
+	for _, step := range []string{path + "/correction/delete", path + "/delete", "/ui/mailbox/announcements/" + pinned[0].ID + "/delete"} {
+		if rec := f.post(step, nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s = %d", step, rec.Code)
 		}
-		if rec := f.post(step.path, nil); rec.Code != http.StatusNotFound {
-			t.Fatalf("%s twice = %d", step.path, rec.Code)
+		if rec := f.post(step, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s twice = %d", step, rec.Code)
 		}
 	}
-	if rec := f.do("GET", path, nil, true); rec.Code != http.StatusNotFound {
-		t.Fatalf("a deleted post = %d", rec.Code)
+	if rec := f.do("GET", "/ui/mailbox/data/board/"+id, nil, true); rec.Code != http.StatusNotFound || !strings.HasSuffix(rec.Body.String(), `"view":null}`) {
+		t.Fatalf("a deleted post = %d %s", rec.Code, rec.Body)
 	}
-	if page := f.get("/ui/mailbox/board"); strings.Contains(page, "COM4") || strings.Contains(page, id) {
+	if v := boardOf(t, f, ""); v.Posts != nil || v.Announcements != nil {
 		t.Fatal("something is left")
 	}
 }

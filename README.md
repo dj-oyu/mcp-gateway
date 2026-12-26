@@ -43,6 +43,9 @@ go vet ./...
 # Linux ARM64 SBC 向け Pure-Go クロスビルド (CGO 不要)
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/mcp-gateway-linux-arm64 ./cmd/mcp-gateway
 
+# 受信箱の画面 (internal/webui/app) を変えたときに、配る JavaScript を作り直す
+go generate ./internal/webui
+
 # Quint 形式仕様の型チェック・シナリオテスト・不変条件シミュレーション
 npm --prefix spec/quint install
 npm --prefix spec/quint run typecheck

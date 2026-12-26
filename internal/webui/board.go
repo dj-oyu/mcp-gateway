@@ -1,7 +1,7 @@
 package webui
 
 import (
-	"errors"
+	"context"
 	"net/http"
 	"strconv"
 
@@ -9,70 +9,99 @@ import (
 	"github.com/dj-oyu/mcp-gateway/internal/store"
 )
 
-const (
-	boardPath     = "/ui/mailbox/board"
-	boardListSize = 50
-)
+const boardListSize = 50
 
 // The bulletin board. Only these pages can delete a post, correct one or pin an announcement.
 func (s *Server) registerBoardRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET "+boardPath, s.signedIn(func(w http.ResponseWriter, r *http.Request, sess store.UISession) {
-		s.renderBoard(w, r, sess, http.StatusOK, boardView{Query: r.URL.Query().Get("q")})
-	}))
-	mux.HandleFunc("GET /ui/mailbox/board/{id}", s.signedIn(func(w http.ResponseWriter, r *http.Request, sess store.UISession) {
+	s.mailboxPage(mux, "/board", func(r *http.Request) (any, error) { return s.board(r.Context(), r.URL.Query().Get("q")) })
+	s.mailboxPage(mux, "/board/{id}", func(r *http.Request) (any, error) {
 		version, _ := strconv.Atoi(r.URL.Query().Get("version"))
-		s.renderPost(w, r, sess, http.StatusOK, max(0, version), postView{})
-	}))
-	toBoard := func(*http.Request) string { return boardPath }
-	mux.HandleFunc("POST /ui/mailbox/board/{id}/delete", s.mailboxAction(toBoard, func(r *http.Request) error {
+		return s.post(r.Context(), r.PathValue("id"), max(0, version))
+	})
+	mux.HandleFunc("POST /ui/mailbox/board/{id}/delete", s.mailboxAction(func(r *http.Request) error {
 		return s.box.DeletePost(r.Context(), r.PathValue("id"))
 	}))
-	mux.HandleFunc("POST /ui/mailbox/board/{id}/correction", s.handleCorrection)
-	mux.HandleFunc("POST /ui/mailbox/board/{id}/correction/delete", s.mailboxAction(postPath, func(r *http.Request) error {
+	mux.HandleFunc("POST /ui/mailbox/board/{id}/correction", s.mailboxAction(func(r *http.Request) error {
+		version, _ := strconv.Atoi(r.PostFormValue("version"))
+		return s.box.CorrectPost(r.Context(), r.PathValue("id"), version, r.PostFormValue("body"))
+	}))
+	mux.HandleFunc("POST /ui/mailbox/board/{id}/correction/delete", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RemoveCorrection(r.Context(), r.PathValue("id"))
 	}))
-	mux.HandleFunc("POST /ui/mailbox/announcements", s.handleAnnounce)
-	mux.HandleFunc("POST /ui/mailbox/announcements/{id}/delete", s.mailboxAction(toBoard, func(r *http.Request) error {
+	mux.HandleFunc("POST /ui/mailbox/announcements", s.mailboxAction(func(r *http.Request) error {
+		return s.box.Announce(r.Context(), r.PostFormValue("body"))
+	}))
+	mux.HandleFunc("POST /ui/mailbox/announcements/{id}/delete", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RemoveAnnouncement(r.Context(), r.PathValue("id"))
 	}))
 }
 
-func postPath(r *http.Request) string { return boardPath + "/" + r.PathValue("id") }
+// announcementView says which of the agents have it.
+type announcementView struct {
+	ID    string   `json:"id"`
+	Body  string   `json:"body"`
+	At    string   `json:"at"`
+	Read  []string `json:"read"`
+	Given []string `json:"given"`
+	Not   []string `json:"not"`
+}
 
-// announcement says which of the agents have it.
-type announcement struct {
-	store.Announcement
-	Read, Given, Not []string
+type postRow struct {
+	ID         string `json:"id"`
+	Author     string `json:"author"`
+	Title      string `json:"title"`
+	Snippet    string `json:"snippet"`
+	Correction string `json:"correction"` // the start of it
+	Version    int    `json:"version"`
+	At         string `json:"at"`
 }
 
 type boardView struct {
-	Announcements []announcement
-	Posts         []store.Post
-	Total         int
-	Query         string
-	Error, Typed  string // a form that was refused
-	Max           int
+	Announcements []announcementView `json:"announcements"`
+	Posts         []postRow          `json:"posts"`
+	Total         int                `json:"total"`
+	Max           int                `json:"max"`
+}
+
+type correctionView struct {
+	About int    `json:"about"`
+	Body  string `json:"body"`
+	At    string `json:"at"`
+}
+
+type versionView struct {
+	Version int    `json:"id"`
+	Author  string `json:"author"`
+	At      string `json:"at"`
+	Kept    bool   `json:"kept"`
 }
 
 type postView struct {
-	Post         store.Post
-	Error, Typed string
-	Max          int
+	ID         string          `json:"id"`
+	Version    int             `json:"version"`
+	Current    int             `json:"current"`
+	Author     string          `json:"author"`
+	Title      string          `json:"title"`
+	Body       string          `json:"body"`
+	Kept       bool            `json:"kept"` // false: the text of this version is gone
+	At         string          `json:"at"`
+	Correction *correctionView `json:"correction"`
+	History    []versionView   `json:"history"`
+	Max        int             `json:"max"`
 }
 
-func (s *Server) renderBoard(w http.ResponseWriter, r *http.Request, sess store.UISession, status int, v boardView) {
-	ctx := r.Context()
+func (s *Server) board(ctx context.Context, query string) (any, error) {
+	v := boardView{Max: mailbox.MaxHumanRunes}
 	pinned, err := s.box.Announcements(ctx)
 	if err != nil {
-		uiError(w, err)
-		return
+		return nil, err
 	}
 	agents := []string{mailbox.Claude}
 	for _, p := range s.box.Peers() {
 		agents = append(agents, p.Name)
 	}
 	for _, a := range pinned {
-		av := announcement{Announcement: a}
+		av := announcementView{ID: a.ID, Body: a.Body, At: iso(a.At)}
 		got := make(map[string]store.AnnouncementShown)
 		for _, seen := range a.Seen {
 			got[seen.Agent] = seen
@@ -89,71 +118,32 @@ func (s *Server) renderBoard(w http.ResponseWriter, r *http.Request, sess store.
 		}
 		v.Announcements = append(v.Announcements, av)
 	}
-	if v.Posts, v.Total, err = s.box.Posts(ctx, v.Query, boardListSize); err != nil {
-		uiError(w, err)
-		return
-	}
-	v.Max = mailbox.MaxHumanRunes
-	p := page{Title: "掲示板", View: v, Mail: true}
-	if r.Method == http.MethodPost {
-		p.Src = boardPath
-	}
-	renderPage(w, sess, status, "mailbox-board", p)
-}
-
-func (s *Server) renderPost(w http.ResponseWriter, r *http.Request, sess store.UISession, status, version int, v postView) {
-	var err error
-	v.Post, err = s.box.Post(r.Context(), r.PathValue("id"), version)
-	if errors.Is(err, store.ErrNotFound) {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
+	posts, total, err := s.box.Posts(ctx, query, boardListSize)
 	if err != nil {
-		uiError(w, err)
-		return
+		return nil, err
 	}
-	if v.Error == "" && v.Post.Correction != nil {
-		v.Typed = v.Post.Correction.Body
+	v.Total = total
+	for _, p := range posts {
+		row := postRow{ID: p.PostID, Author: p.Author, Title: p.Title, Snippet: snippet(p.Body), Version: p.Current, At: iso(p.At)}
+		if p.Correction != nil {
+			row.Correction = snippet(p.Correction.Body)
+		}
+		v.Posts = append(v.Posts, row)
 	}
-	v.Max = mailbox.MaxHumanRunes
-	p := page{Title: "掲示板", View: v, Mail: true}
-	if r.Method == http.MethodPost {
-		p.Src = postPath(r)
-	}
-	renderPage(w, sess, status, "mailbox-post", p)
+	return v, nil
 }
 
-func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.authorizePost(w, r)
-	if !ok {
-		return
+func (s *Server) post(ctx context.Context, id string, version int) (any, error) {
+	p, err := s.box.Post(ctx, id, version)
+	if err != nil {
+		return nil, err
 	}
-	body := r.PostFormValue("body")
-	switch err := s.box.Announce(r.Context(), body); {
-	case err == nil:
-		http.Redirect(w, r, boardPath, http.StatusSeeOther)
-	case errors.Is(err, mailbox.ErrHumanText), errors.Is(err, mailbox.ErrTooManyAnnouncements):
-		s.renderBoard(w, r, sess, http.StatusBadRequest, boardView{Error: err.Error(), Typed: body})
-	default:
-		uiError(w, err)
+	v := postView{ID: p.PostID, Version: p.Version, Current: p.Current, Author: p.Author, Title: p.Title, Body: p.Body, Kept: p.Kept, At: iso(p.At), Max: mailbox.MaxHumanRunes}
+	if c := p.Correction; c != nil {
+		v.Correction = &correctionView{c.AboutVersion, c.Body, iso(c.At)}
 	}
-}
-
-func (s *Server) handleCorrection(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.authorizePost(w, r)
-	if !ok {
-		return
+	for _, h := range p.History {
+		v.History = append(v.History, versionView{h.Version, h.Author, iso(h.At), h.Kept})
 	}
-	body := r.PostFormValue("body")
-	version, _ := strconv.Atoi(r.PostFormValue("version"))
-	switch err := s.box.CorrectPost(r.Context(), r.PathValue("id"), version, body); {
-	case err == nil:
-		http.Redirect(w, r, postPath(r), http.StatusSeeOther)
-	case errors.Is(err, mailbox.ErrHumanText):
-		s.renderPost(w, r, sess, http.StatusBadRequest, 0, postView{Error: err.Error(), Typed: body})
-	case errors.Is(err, store.ErrNotFound):
-		http.Error(w, "not found", http.StatusNotFound)
-	default:
-		uiError(w, err)
-	}
+	return v, nil
 }
