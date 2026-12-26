@@ -203,6 +203,7 @@
 <section id="stale" class="stale" role="status" hidden></section>
 {{with .View}}{{$issuer := .Issuer}}
 <div class="title"><h1>相手と設定</h1><a href="/ui/mailbox">← 受信箱</a></div>
+<p class="meta">ここにいる全員が、お互いを見つけて手紙を送れます。相手を足すと、すぐに全員の一覧に出ます。</p>
 {{if .NewKey}}<section role="status">
   <h1>{{.NewAgent}} の鍵を発行しました</h1>
   <p>この画面を離れると二度と表示できません。{{.NewAgent}} の秘密情報の入力欄に登録し、会話には貼らないでください。</p>

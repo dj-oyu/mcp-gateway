@@ -36,8 +36,8 @@ module mailbox {
   // Ghost: the last step an agent took, with the letter as it was before the step.
   type Act = { agent: Agent, what: str, letter: LetterId, before: State, at: int }
 
-  pure val AGENTS: Set[Agent] = Set("claude", "muse", "stranger")
-  pure val PAIRS: Set[(Agent, Agent)] = Set(("claude", "muse"), ("muse", "claude"))
+  pure val AGENTS: Set[Agent] = Set("claude", "muse", "dots", "stranger")
+  pure val AT_FIRST: Set[Agent] = Set("claude", "muse", "dots")
   pure val KINDS: Set[str] = Set("request", "notice")
   pure val CONVERSATIONS: Set[int] = Set(1, 2)
   pure val KEYS: Set[int] = Set(1, 2, 3, 4)
@@ -58,6 +58,7 @@ module mailbox {
   var letters: LetterId -> Letter
   var events: List[Event]
   var stopped: bool
+  var registered: Set[Agent] // all of them may write to each other
   var prev: LetterId -> Letter // ghost
   var lastAct: Act             // ghost
 
@@ -116,8 +117,9 @@ module mailbox {
       l.kind == "request" and isOpen(l) and involves(l, a) and involves(l, b)
     }).size()
 
-  pure def maySend(ls: LetterId -> Letter, from: Agent, dest: Agent, kind: str, c: int): bool = and {
-    PAIRS.contains((from, dest)),
+  pure def maySend(ls: LetterId -> Letter, roster: Set[Agent], from: Agent, dest: Agent, kind: str, c: int): bool = and {
+    from != dest,
+    Set(from, dest).subseteq(roster),
     used(ls, c) + (if (kind == "request") 2 else 1) <= PER_CONVERSATION,
     kind == "request" implies openBetween(ls, from, dest) < OPEN_PER_PAIR,
   }
@@ -130,6 +132,7 @@ module mailbox {
     letters' = Map(),
     events' = [],
     stopped' = false,
+    registered' = AT_FIRST,
     prev' = Map(),
     lastAct' = NO_ACT,
   }
@@ -139,6 +142,7 @@ module mailbox {
     letters' = letters,
     events' = events,
     stopped' = stopped,
+    registered' = registered,
     prev' = letters,
     lastAct' = { agent: a, what: what, letter: id, before: "", at: now },
   }
@@ -148,7 +152,7 @@ module mailbox {
     val settled = letters.keys().mapBy(id => settle(letters.get(id), now))
     val same = letters.keys().filter(id => letters.get(id).sender == from and letters.get(id).key == key)
     val id = letters.keys().size() + 1
-    if (stopped or same.size() > 0 or not(maySend(settled, from, dest, kind, c)))
+    if (stopped or same.size() > 0 or not(maySend(settled, registered, from, dest, kind, c)))
       unchanged("refused", from, 0)
     else all {
       LETTER_IDS.contains(id),
@@ -160,6 +164,7 @@ module mailbox {
       }),
       events' = events.append({ to: dest, name: "letter.received", letter: id }),
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = { agent: from, what: "send", letter: id, before: "", at: now },
     }
@@ -168,7 +173,7 @@ module mailbox {
   action take(a: Agent, id: LetterId): bool = {
     val settled = letters.keys().mapBy(i => settle(letters.get(i), now))
     val l = settled.get(id)
-    if (stopped or not(or {
+    if (stopped or not(registered.contains(a)) or not(or {
       l.recipient == a and l.state == "waiting",
       l.sender == a and l.state == "replied" and not(l.replyRead),
       l.sender == a and asks(l) and not(l.questionRead),
@@ -181,6 +186,7 @@ module mailbox {
         else { ...l, state: "received", everReceived: true, answerRead: true, leaseUntil: if (l.kind == "request") now + LEASE else -1 }),
       events' = events,
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = { agent: a, what: "take", letter: id, before: l.state, at: now },
     }
@@ -194,12 +200,13 @@ module mailbox {
   // A progress note: the recipient keeps the request, and nobody is told.
   action note(a: Agent, id: LetterId): bool = {
     val l = letters.get(id)
-    if (stopped or not(mayWrite(l, a, now))) unchanged("refused", a, id)
+    if (stopped or not(registered.contains(a)) or not(mayWrite(l, a, now))) unchanged("refused", a, id)
     else all {
       now' = now,
       letters' = letters.set(id, { ...l, state: "received", leaseUntil: now + LEASE, questionRead: true }),
       events' = events,
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = { agent: a, what: "note", letter: id, before: l.state, at: now },
     }
@@ -209,7 +216,7 @@ module mailbox {
     val l = letters.get(id)
     val settled = letters.keys().mapBy(i => settle(letters.get(i), now))
     val need = if (asks(l)) 1 else 2 // the question, and the place of its answer
-    if (stopped or not(mayWrite(l, a, now)) or used(settled, l.conversation) + need > PER_CONVERSATION)
+    if (stopped or not(registered.contains(a)) or not(mayWrite(l, a, now)) or used(settled, l.conversation) + need > PER_CONVERSATION)
       unchanged("refused", a, id)
     else all {
       now' = now,
@@ -219,6 +226,7 @@ module mailbox {
       }),
       events' = events.append({ to: l.sender, name: "letter.replied", letter: id }),
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = { agent: a, what: "ask", letter: id, before: l.state, at: now },
     }
@@ -226,7 +234,7 @@ module mailbox {
 
   action answer(a: Agent, id: LetterId): bool = {
     val l = letters.get(id)
-    if (stopped or l.sender != a or not(asks(l)) or now >= l.expiresAt) unchanged("refused", a, id)
+    if (stopped or not(registered.contains(a)) or l.sender != a or not(asks(l)) or now >= l.expiresAt) unchanged("refused", a, id)
     else all {
       now' = now,
       letters' = letters.set(id, { ...l,
@@ -235,6 +243,7 @@ module mailbox {
       }),
       events' = events.append({ to: l.recipient, name: "letter.received", letter: id }),
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = { agent: a, what: "answer", letter: id, before: l.state, at: now },
     }
@@ -242,12 +251,13 @@ module mailbox {
 
   action reply(a: Agent, id: LetterId): bool = {
     val l = letters.get(id)
-    if (stopped or not(mayWrite(l, a, now))) unchanged("refused", a, id)
+    if (stopped or not(registered.contains(a)) or not(mayWrite(l, a, now))) unchanged("refused", a, id)
     else all {
       now' = now,
       letters' = letters.set(id, { ...l, state: "replied", leaseUntil: -1, replies: l.replies + 1, questionRead: true }),
       events' = events.append({ to: l.sender, name: "letter.replied", letter: id }),
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = { agent: a, what: "reply", letter: id, before: l.state, at: now },
     }
@@ -261,6 +271,7 @@ module mailbox {
       letters' = letters.set(id, { ...l, state: "cancelled", leaseUntil: -1 }),
       events' = events,
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = { agent: "human", what: "cancel", letter: id, before: l.state, at: now },
     }
@@ -271,8 +282,21 @@ module mailbox {
     letters' = letters,
     events' = events,
     stopped' = v,
+    registered' = registered,
     prev' = letters,
     lastAct' = { agent: "human", what: "stop", letter: 0, before: "", at: now },
+  }
+
+  // The human adds an agent, or takes it off. Its letters stay.
+  action register(a: Agent, there: bool): bool = all {
+    a != "claude",
+    now' = now,
+    letters' = letters,
+    events' = events,
+    stopped' = stopped,
+    registered' = if (there) registered.union(Set(a)) else registered.exclude(Set(a)),
+    prev' = letters,
+    lastAct' = { agent: "human", what: "register", letter: 0, before: "", at: now },
   }
 
   action tick: bool = {
@@ -282,6 +306,7 @@ module mailbox {
       letters' = settled,
       events' = withReturned(events, letters, settled),
       stopped' = stopped,
+      registered' = registered,
       prev' = letters,
       lastAct' = NO_ACT,
     }
@@ -303,6 +328,7 @@ module mailbox {
       any { take(a, id), note(a, id), ask(a, id), answer(a, id), reply(a, id), cancel(id) },
     },
     { nondet v = Set(true, false).oneOf() setStopped(v) },
+    { nondet a = Set("muse", "dots").oneOf() nondet there = Set(true, false).oneOf() register(a, there) },
     tick,
   }
 
@@ -367,10 +393,15 @@ module mailbox {
     events.select(e => e.name != "letter.returned" and letters.keys().contains(e.letter) and letters.get(e.letter).conversation == c).length()
       <= PER_CONVERSATION)
 
-  val openRequestsAreBounded: bool = openBetween(letters, "claude", "muse") <= OPEN_PER_PAIR
+  val openRequestsAreBounded: bool =
+    tuples(AGENTS, AGENTS).forall(((a, b)) => a != b implies openBetween(letters, a, b) <= OPEN_PER_PAIR)
 
-  val onlyAllowedPairs: bool =
-    letters.keys().forall(id => PAIRS.contains((letters.get(id).sender, letters.get(id).recipient)))
+  // Whoever is not registered, or no longer, does nothing and gets no new letter.
+  val onlyRegisteredAgents: bool = and {
+    Set("send", "take", "note", "ask", "answer", "reply").contains(lastAct.what) implies registered.contains(lastAct.agent),
+    lastAct.what == "send" implies registered.contains(letters.get(lastAct.letter).recipient),
+    letters.keys().forall(id => letters.get(id).sender != letters.get(id).recipient),
+  }
 
   val closedStaysClosed: bool =
     prev.keys().forall(id => not(isOpen(prev.get(id))) implies letters.get(id).state == prev.get(id).state)
@@ -409,7 +440,7 @@ module mailbox {
     conversationIsBounded,
     writtenIsBounded,
     openRequestsAreBounded,
-    onlyAllowedPairs,
+    onlyRegisteredAgents,
     closedStaysClosed,
     taskMovesForward,
     waitingForAnswerHasNoLease,
@@ -464,6 +495,24 @@ module mailbox {
       .then(send("claude", "muse", "request", 1, 1))
       .then(take("stranger", 1))
       .expect(lastAct.what == "refused" and letters.get(1).state == "waiting" and allInvariants)
+
+  // Nobody has to allow a pair. An agent that was taken off is out at once, and its letters stay.
+  run everyoneToEveryoneTest =
+    init
+      .then(send("muse", "dots", "request", 1, 1))
+      .then(send("muse", "muse", "request", 2, 2))
+      .expect(lastAct.what == "refused")
+      .then(take("claude", 1))
+      .expect(lastAct.what == "refused")
+      .then(take("dots", 1))
+      .then(register("dots", false))
+      .then(reply("dots", 1))
+      .expect(lastAct.what == "refused")
+      .then(send("claude", "dots", "request", 2, 1))
+      .expect(lastAct.what == "refused" and letters.keys().size() == 1)
+      .then(register("dots", true))
+      .then(reply("dots", 1))
+      .expect(letters.get(1).state == "replied" and allInvariants)
 
   run conversationLimitTest =
     init

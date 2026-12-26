@@ -8,7 +8,7 @@ import (
 
 const (
 	// AgentDescription is one line and carries the words an agent is likely to grep for.
-	AgentDescription = "Exchange letters with another AI agent (mailbox, inbox, ask Muse, swarm). 受信箱・ほかの AI エージェントへの依頼と返事"
+	AgentDescription = "Exchange letters with another AI agent (mailbox, inbox, ask Muse, Dots or Grok, swarm). 受信箱・ほかの AI エージェントへの依頼と返事"
 
 	// AgentHelp is the whole manual.
 	AgentHelp = `Tool: agent (built into the gateway)
@@ -36,7 +36,8 @@ reply  Writes on a request you took. done, cannot and failed close it; there is 
        --outcome needs_human  Asks the other side's user, and keeps the request open for the answer.
        When the other side asked you: --id of your own request and --body with the user's answer, no
        --outcome. The same request then goes on.
-show   A letter with its state, notes and reply, or the latest letters and the agents you can write to.
+show   A letter with its state, notes and reply, or the latest letters and every agent you can write
+       to now. Look here for names; "reachable": false means it is not connected yet.
 Every command also takes its fields as --json '{...}'.
 
 Rules:

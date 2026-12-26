@@ -1,6 +1,7 @@
 package mailbox
 
 import (
+	"context"
 	"slices"
 	"time"
 )
@@ -25,14 +26,12 @@ const (
 	DeliveryPost   = "post"   // the gateway calls its start URL
 )
 
-// Pair allows one agent to start a letter to another. The reply needs no pair of its own.
-type Pair struct{ From, To string }
-
+// allowed holds between any two agents that the user registered.
 func (s *Service) allowed(from, to string) bool {
-	s.rosterMu.RLock()
-	defer s.rosterMu.RUnlock()
-	return from != to && s.pairs[Pair{from, to}]
+	return from != to && s.registered(from) && s.registered(to)
 }
+
+func (s *Service) registered(name string) bool { return name == Claude || s.isPeer(name) }
 
 // Peers lists the agents besides Claude. Callers must not change the slice.
 func (s *Service) Peers() []Peer {
@@ -45,14 +44,14 @@ func (s *Service) isPeer(name string) bool {
 	return slices.ContainsFunc(s.Peers(), func(p Peer) bool { return p.Name == name })
 }
 
-// recipientsOf lists whom an agent may write to.
+// recipientsOf lists whom an agent may write to: everyone else.
 func (s *Service) recipientsOf(agent string) []string {
 	var out []string
-	if s.allowed(agent, Claude) {
+	if agent != Claude {
 		out = append(out, Claude)
 	}
 	for _, p := range s.Peers() {
-		if s.allowed(agent, p.Name) {
+		if p.Name != agent {
 			out = append(out, p.Name)
 		}
 	}
@@ -65,18 +64,22 @@ type agentView struct {
 	Title       string   `json:"title,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Skills      []string `json:"skills,omitempty"`
+	Reachable   bool     `json:"reachable"` // false: registered, but it has no way in yet
 }
 
-func (s *Service) agentsFor(agent string) []agentView {
+func (s *Service) agentsFor(ctx context.Context, agent string) ([]agentView, error) {
+	alive, err := s.livePrincipals(ctx)
+	if err != nil {
+		return nil, err
+	}
+	canRead := map[string]bool{Claude: true}
+	for _, name := range alive {
+		canRead[name] = true
+	}
 	out := []agentView{}
 	for _, name := range s.recipientsOf(agent) {
-		v := agentView{Name: name}
-		for _, p := range s.Peers() {
-			if p.Name == name {
-				v = agentView{p.Name, p.Title, p.Description, p.Skills}
-			}
-		}
-		out = append(out, v)
+		p := s.peer(name) // Claude has no entry
+		out = append(out, agentView{name, p.Title, p.Description, p.Skills, canRead[name]})
 	}
-	return out
+	return out, nil
 }

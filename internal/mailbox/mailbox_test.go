@@ -135,8 +135,8 @@ func TestRequestAndReply(t *testing.T) {
 
 func TestLetterToClaudeRingsThePhoneWithoutItsText(t *testing.T) {
 	f := newFixture(t)
-	f.call("muse", "send", `{"subject":"SECRET-SUBJECT","body":"SECRET-BODY"}`)
-	f.call("muse", "send", `{"kind":"notice","subject":"SECRET-SUBJECT 2","body":"SECRET-BODY"}`)
+	f.call("muse", "send", `{"to":"claude","subject":"SECRET-SUBJECT","body":"SECRET-BODY"}`)
+	f.call("muse", "send", `{"to":"claude","kind":"notice","subject":"SECRET-SUBJECT 2","body":"SECRET-BODY"}`)
 	items := f.phone()
 	if len(items) != 1 || items[0].Kind != "done" {
 		t.Fatalf("items = %+v, want one quiet entry for the whole box", items)
@@ -162,7 +162,7 @@ func TestLetterToClaudeRingsThePhoneWithoutItsText(t *testing.T) {
 		t.Fatalf("count = %s", c.raw)
 	}
 	// The next letter is news again.
-	f.call("muse", "send", `{"kind":"notice","subject":"x","body":"x"}`)
+	f.call("muse", "send", `{"to":"claude","kind":"notice","subject":"x","body":"x"}`)
 	if len(f.phone()) != 1 {
 		t.Fatal("a later letter must ring again")
 	}
@@ -197,12 +197,12 @@ func TestConversationLimitTellsTheHuman(t *testing.T) {
 		t.Fatal("nothing to tell yet")
 	}
 	for range 3 {
-		f.refused("muse", "send", `{"subject":"more","body":"b","conversation":"`+conv+`"}`, "6 通")
+		f.refused("muse", "send", `{"to":"claude","subject":"more","body":"b","conversation":"`+conv+`"}`, "6 通")
 	}
 	if items := f.phone(); len(items) != 1 || items[0].Kind != "blocked" {
 		t.Fatalf("the human must be told once: %+v", items)
 	}
-	f.call("muse", "send", `{"subject":"new talk","body":"b"}`)
+	f.call("muse", "send", `{"to":"claude","subject":"new talk","body":"b"}`)
 }
 
 func TestAbandonedLetterTellsTheHuman(t *testing.T) {
@@ -235,7 +235,7 @@ func TestStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.refused("claude", "send", `{"to":"muse","subject":"s2","body":"b"}`, "停止")
-	f.refused("muse", "send", `{"subject":"s2","body":"b"}`, "停止")
+	f.refused("muse", "send", `{"to":"claude","subject":"s2","body":"b"}`, "停止")
 	f.refused("muse", "wait", `{}`, "停止")
 	f.refused("claude", "wait", `{}`, "停止")
 	f.refused("muse", "reply", `{"id":"`+s.ID+`","body":"b"}`, "停止")
@@ -257,13 +257,13 @@ func TestStrangersAndBadInput(t *testing.T) {
 	f.refused("pi", "show", `{"id":"`+s.ID+`"}`, "ありません")
 	f.refused("pi", "reply", `{"id":"`+s.ID+`","body":"b"}`, "ありません")
 	f.refused("pi", "wait", `{"id":"`+s.ID+`"}`, "ありません")
-	f.refused("pi", "send", `{"subject":"s","body":"b","conversation":"`+s.Conversation+`"}`, "会話はありません")
+	f.refused("pi", "send", `{"to":"claude","subject":"s","body":"b","conversation":"`+s.Conversation+`"}`, "会話はありません")
 	if a := f.call("pi", "show", `{}`); string(a.Letters) != "[]" {
 		t.Fatalf("list = %s", a.raw)
 	}
-	f.refused("muse", "send", `{"to":"pi","subject":"s","body":"b"}`, "送れません") // only with Claude
+	f.refused("muse", "send", `{"to":"nobody","subject":"s","body":"b"}`, "送れる相手: claude、pi")
 	f.refused("muse", "send", `{"to":"muse","subject":"s","body":"b"}`, "送れません")
-	f.refused("claude", "send", `{"subject":"s","body":"b"}`, "送れません") // two peers: say which
+	f.refused("claude", "send", `{"subject":"s","body":"b"}`, "送れる相手: muse、pi") // say which
 	f.refused("muse", "wait", `{"id":"`+s.ID+`"}`, "自分が送った依頼")
 	f.refused("muse", "reply", `{"id":"`+s.ID+`","body":"b"}`, "先に wait")
 	// Looking at the list or at an untaken letter does not hand out the work.

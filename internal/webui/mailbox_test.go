@@ -330,3 +330,20 @@ func TestMailboxUI_Conversations(t *testing.T) {
 	}
 	inOrder(t, f.get("/ui/mailbox/letters/"+other), "panes chosen", `class="bubble">OTHER`)
 }
+
+// The human sees what agents write to each other without Claude.
+func TestMailboxUI_ShowsLettersBetweenTheOthers(t *testing.T) {
+	f, box := newMailboxUI(t)
+	ctx := context.Background()
+	if err := box.SetStart(ctx, "grok-bot", "https://hooks.example.com/x", "token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.IssueKey(ctx, "grok-bot"); err != nil {
+		t.Fatal(err)
+	}
+	id := write(t, box, "muse", "send", map[string]any{"to": "grok-bot", "subject": "peers", "body": "HELLO"})
+	write(t, box, "grok-bot", "wait", nil)
+	write(t, box, "grok-bot", "reply", map[string]any{"id": id, "body": "WORLD"})
+	inOrder(t, f.get("/ui/mailbox"), "muse → grok-bot", "peers", "grok-bot: WORLD", "muse と grok-bot のやり取り", "HELLO", "WORLD")
+	inOrder(t, f.get("/ui/mailbox/agents"), "ここにいる全員が、お互いを見つけて", "<h2>claude", "<h2>muse", "<h2>grok-bot")
+}

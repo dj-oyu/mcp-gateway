@@ -41,6 +41,8 @@ func (s *Service) loadStarts(ctx context.Context) error {
 }
 
 func (s *Service) setStarts(starts []store.MailboxStart) {
+	s.rosterMu.Lock()
+	defer s.rosterMu.Unlock()
 	peers := slices.Clone(s.fixed)
 	for _, m := range starts {
 		i := slices.IndexFunc(peers, func(p Peer) bool { return p.Name == m.Agent })
@@ -53,19 +55,29 @@ func (s *Service) setStarts(starts []store.MailboxStart) {
 		}
 		peers[i].Delivery, peers[i].WakeURL, peers[i].WakeKey = DeliveryPost, m.URL, m.Token
 	}
-	pairs := make(map[Pair]bool)
-	for _, p := range peers {
-		pairs[Pair{Claude, p.Name}], pairs[Pair{p.Name, Claude}] = true, true
-	}
-	for _, p := range s.fixedPairs {
-		pairs[p] = true
+	s.peers = peers
+}
+
+// SetPeers replaces the agents of the configuration while the gateway runs. Everyone sees the change
+// at the next call.
+func (s *Service) SetPeers(ctx context.Context, peers []Peer) error {
+	s.starting.Lock()
+	defer s.starting.Unlock()
+	starts, err := s.store.ListMailboxStarts(ctx)
+	if err != nil {
+		return err
 	}
 	s.rosterMu.Lock()
-	defer s.rosterMu.Unlock()
-	s.peers, s.pairs = peers, pairs
+	s.fixed = peers
+	s.rosterMu.Unlock()
+	s.setStarts(starts)
+	s.kick()
+	return nil
 }
 
 func (s *Service) fixedPeer(name string) (Peer, bool) {
+	s.rosterMu.RLock()
+	defer s.rosterMu.RUnlock()
 	i := slices.IndexFunc(s.fixed, func(p Peer) bool { return p.Name == name })
 	if i < 0 {
 		return Peer{}, false

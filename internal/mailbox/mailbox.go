@@ -42,8 +42,7 @@ type Adapter interface {
 
 type Config struct {
 	Store      *store.Store
-	Peers      []Peer // the agents besides Claude
-	Pairs      []Pair // who may write to whom, in addition to Claude and each peer both ways
+	Peers      []Peer // the agents besides Claude. All of them, and Claude, may write to each other.
 	ClientName string // OAuth clients of /mcp whose name contains this act as Claude
 	Limits     store.MailboxLimits
 	TTL        time.Duration // longest life of an unanswered letter
@@ -55,11 +54,9 @@ type Config struct {
 // Service holds the rules of the mailbox.
 type Service struct {
 	store      *store.Store
-	rosterMu   sync.RWMutex // for peers and pairs. The slice is replaced, never changed.
+	rosterMu   sync.RWMutex // for peers and fixed. The slices are replaced, never changed.
 	peers      []Peer
-	pairs      map[Pair]bool
 	fixed      []Peer // peers as the configuration has them
-	fixedPairs []Pair
 	clientName string
 	limits     store.MailboxLimits
 	ttl        time.Duration
@@ -92,7 +89,7 @@ func New(cfg Config) *Service {
 		out.client = cfg.Client
 	}
 	s := &Service{
-		store: cfg.Store, fixed: cfg.Peers, fixedPairs: cfg.Pairs, clientName: strings.ToLower(cfg.ClientName),
+		store: cfg.Store, fixed: cfg.Peers, clientName: strings.ToLower(cfg.ClientName),
 		limits: cfg.Limits, ttl: cfg.TTL, board: b, now: clock,
 		adapters: append([]Adapter{b}, cfg.Adapters...),
 		closed:   make(chan struct{}),

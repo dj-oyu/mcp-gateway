@@ -81,7 +81,7 @@ func main() {
 		log.Fatalf("google oidc init error: %v", err)
 	}
 
-	peers, pairs, err := mailbox.LoadPeers(cfg.MailboxPeersFile, cfg.MailboxPeers, os.Getenv)
+	peers, err := mailbox.LoadPeers(cfg.MailboxPeersFile, cfg.MailboxPeers, os.Getenv)
 	if err != nil {
 		log.Fatalf("config error: %v", err)
 	}
@@ -117,7 +117,6 @@ func main() {
 	box := mailbox.New(mailbox.Config{
 		Store:      st,
 		Peers:      peers,
-		Pairs:      pairs,
 		ClientName: cfg.MailboxClient,
 		TTL:        cfg.MailboxTTL,
 		Limits: store.MailboxLimits{
@@ -133,6 +132,9 @@ func main() {
 		log.Fatalf("mailbox: read start URLs: %v", err)
 	}
 	go box.Run(ctx)
+	if cfg.MailboxPeersFile != "" {
+		go box.WatchPeers(ctx, cfg.MailboxPeersFile, os.Getenv)
+	}
 	woken := make(chan struct{})
 	go func() {
 		defer close(woken)

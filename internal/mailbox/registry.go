@@ -2,8 +2,10 @@ package mailbox
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"regexp"
@@ -17,6 +19,8 @@ const (
 	defaultWakeEvery  = 5 * time.Minute
 	defaultWakePerDay = 20
 	maxWakePerDay     = 200
+
+	peersTick = 5 * time.Second
 )
 
 var peerNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -31,38 +35,39 @@ type peersFile struct {
 		WakeEvery   *int     `json:"wake_every_min"`
 		WakePerDay  *int     `json:"wake_per_day"`
 	} `json:"peers"`
-	Pairs []struct {
-		From string `json:"from"`
-		To   string `json:"to"`
-	} `json:"pairs"`
+	// Pairs once listed who may write to whom. Everyone may now; files that still have it stay valid.
+	Pairs json.RawMessage `json:"pairs"`
 }
 
 // LoadPeers reads the registered agents. Without a file they are the given names, with defaults. The
 // file holds nothing secret: the start URL and key of a peer come from getenv, and no error repeats
 // them.
-func LoadPeers(path string, names []string, getenv func(string) string) ([]Peer, []Pair, error) {
+func LoadPeers(path string, names []string, getenv func(string) string) ([]Peer, error) {
 	if path == "" {
 		peers := make([]Peer, len(names))
 		for i, name := range names {
 			peers[i] = Peer{Name: name, Delivery: DeliveryPoll, WakeEvery: defaultWakeEvery, WakePerDay: defaultWakePerDay}
 		}
-		return peers, nil, nil
+		return peers, nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: %w", err)
+		return nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: %w", err)
 	}
 	var in peersFile
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
-		return nil, nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: %w", err)
+		return nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: %w", err)
+	}
+	if len(in.Pairs) > 0 {
+		log.Print("mailbox: \"pairs\" in GW_MAILBOX_PEERS_FILE has no effect any more: all registered agents may write to each other")
 	}
 	known := map[string]bool{Claude: true}
 	var peers []Peer
 	for _, p := range in.Peers {
-		fail := func(why string) ([]Peer, []Pair, error) {
-			return nil, nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: agent %q: %s", p.Name, why)
+		fail := func(why string) ([]Peer, error) {
+			return nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: agent %q: %s", p.Name, why)
 		}
 		// "human" is how the specs call the user, so an agent must not look like them.
 		if !peerNameRe.MatchString(p.Name) || p.Name == "human" || known[p.Name] {
@@ -101,12 +106,40 @@ func LoadPeers(path string, names []string, getenv func(string) string) ([]Peer,
 		}
 		peers = append(peers, peer)
 	}
-	var pairs []Pair
-	for _, p := range in.Pairs {
-		if !known[p.From] || !known[p.To] || p.From == p.To {
-			return nil, nil, fmt.Errorf("GW_MAILBOX_PEERS_FILE: pair %q to %q: both must be registered, and different", p.From, p.To)
+	return peers, nil
+}
+
+// WatchPeers applies changes of the file until ctx ends. A file that cannot be used changes nothing.
+func (s *Service) WatchPeers(ctx context.Context, path string, getenv func(string) string) {
+	t := time.NewTicker(peersTick)
+	defer t.Stop()
+	for seen := ""; ; {
+		seen = s.checkPeers(ctx, path, seen, getenv)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
-		pairs = append(pairs, Pair{p.From, p.To})
 	}
-	return peers, pairs, nil
+}
+
+// checkPeers reads the file again if it is not the one seen last, and returns what it has seen.
+func (s *Service) checkPeers(ctx context.Context, path, seen string, getenv func(string) string) string {
+	now := "missing"
+	if fi, err := os.Stat(path); err == nil {
+		now = fmt.Sprint(fi.ModTime().UnixNano(), fi.Size())
+	}
+	if now == seen {
+		return seen
+	}
+	peers, err := LoadPeers(path, nil, getenv)
+	if err != nil {
+		log.Printf("mailbox: keeping the agents as they are: %v", err)
+		return now
+	}
+	if err := s.SetPeers(ctx, peers); err != nil {
+		log.Printf("mailbox: read start URLs: %v", err)
+		return seen // try again
+	}
+	return now
 }

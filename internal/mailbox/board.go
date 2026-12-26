@@ -54,7 +54,7 @@ func (b board) resolve(ctx context.Context, source string) error {
 
 func (b board) conversationStopped(ctx context.Context, conversation string) {
 	b.alert(ctx, conversation+"/limit", "エージェントの会話", "blocked",
-		"エージェント同士の会話が上限の通数で止まりました。続けるなら、新しい会話で頼み直すよう Claude に伝えてください。", conversation)
+		"エージェント同士の会話が上限の通数で止まりました。受信箱の画面で読めます。続けるなら、頼んだ側のエージェントに、新しい会話で頼み直すよう伝えてください。", conversation)
 }
 
 func (b board) abandoned(ctx context.Context, l store.MailboxLetter) {
