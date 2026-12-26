@@ -1,0 +1,162 @@
+package webui
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
+	"github.com/dj-oyu/mcp-gateway/internal/store"
+)
+
+func newMailboxUI(t *testing.T) (*attUI, *mailbox.Service) {
+	t.Helper()
+	f := newAttUI(t)
+	box := mailbox.New(mailbox.Config{
+		Store: f.st, Peers: []string{"muse"}, ClientName: "claude", TTL: time.Hour, Clock: func() time.Time { return f.now },
+		Limits: store.MailboxLimits{Lease: time.Minute, MaxReturns: mailbox.MaxReturns, PerConversation: 6, PerHour: 200, PerDay: 200, OpenPerPair: 200},
+	})
+	f.ui.box = box
+	f.ui.registerMailboxRoutes(f.mux)
+	return f, box
+}
+
+// write leaves a letter and returns its id.
+func write(t *testing.T, box *mailbox.Service, from, tool string, args map[string]any) string {
+	t.Helper()
+	raw, _ := json.Marshal(args)
+	out, err := box.Call(context.Background(), from, tool, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return regexp.MustCompile(`ltr_[0-9a-f]{16}`).FindString(out)
+}
+
+func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
+	f, box := newMailboxUI(t)
+	id := write(t, box, "muse", "send", map[string]any{"subject": "PRIVATE", "body": "PRIVATE"})
+	for _, path := range []string{"/ui/mailbox", "/ui/mailbox/letters/" + id} {
+		rec := f.do("GET", path, nil, false)
+		if rec.Code != http.StatusFound || strings.Contains(rec.Body.String(), "PRIVATE") {
+			t.Fatalf("%s = %d", path, rec.Code)
+		}
+	}
+	if _, err := box.IssueKey(context.Background(), "muse"); err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := box.Keys(context.Background())
+	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/letters/" + id + "/cancel"} {
+		form := url.Values{"csrf_token": {testCSRF}, "agent": {"muse"}}
+		if rec := f.do("POST", path, form, false); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s without session = %d", path, rec.Code)
+		}
+		form.Set("csrf_token", "wrong")
+		if rec := f.do("POST", path, form, true); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s with a wrong csrf token = %d", path, rec.Code)
+		}
+	}
+	after, _ := box.Keys(context.Background())
+	stopped, _ := box.StoppedAt(context.Background())
+	if l, _ := box.Letter(context.Background(), id); l.State != "waiting" || len(after) != 1 || !stopped.IsZero() {
+		t.Fatal("a refused request changed something")
+	}
+}
+
+func TestMailboxUI_KeyIsShownOnce(t *testing.T) {
+	f, box := newMailboxUI(t)
+	keyRe := regexp.MustCompile(`mga_[0-9a-f]{64}`)
+	if !strings.Contains(f.get("/ui/mailbox"), "鍵がないため接続できません") {
+		t.Fatal("an agent without a key must be shown as such")
+	}
+	rec := f.post("/ui/mailbox/keys", url.Values{"agent": {"muse"}})
+	key := keyRe.FindString(rec.Body.String())
+	if rec.Code != http.StatusOK || key == "" || rec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rec.Body.String(), "https://gw.example.test/agents/mcp") {
+		t.Fatalf("issue = %d\n%s", rec.Code, rec.Body)
+	}
+	page := f.get("/ui/mailbox")
+	if keyRe.MatchString(page) || strings.Contains(page, hashToken(key)) {
+		t.Fatal("the key must be shown once")
+	}
+	for agent, want := range map[string]int{"muse": http.StatusConflict, "stranger": http.StatusBadRequest, "claude": http.StatusBadRequest} {
+		if rec := f.post("/ui/mailbox/keys", url.Values{"agent": {agent}}); rec.Code != want || keyRe.MatchString(rec.Body.String()) {
+			t.Fatalf("%s = %d, want %d", agent, rec.Code, want)
+		}
+	}
+	revoke := regexp.MustCompile(`action="(/ui/mailbox/keys/[^"]+/revoke)"`).FindStringSubmatch(page)
+	if revoke == nil {
+		t.Fatal("no button to stop the key")
+	}
+	if rec := f.post(revoke[1], nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("revoke = %d", rec.Code)
+	}
+	if keys, _ := box.Keys(context.Background()); len(keys) != 0 {
+		t.Fatal("the key still works")
+	}
+	if rec := f.post(revoke[1], nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("second revoke = %d", rec.Code)
+	}
+}
+
+func TestMailboxUI_Letters(t *testing.T) {
+	f, box := newMailboxUI(t)
+	const evil = `"><script>alert(1)</script><img src=x onerror=alert(2)>`
+	if _, err := box.IssueKey(context.Background(), "muse"); err != nil {
+		t.Fatal(err)
+	}
+	id := write(t, box, "claude", "send", map[string]any{"to": "muse", "subject": evil, "body": evil})
+	letter := "/ui/mailbox/letters/" + id
+	inOrder(t, f.get("/ui/mailbox"), "待ち", "claude → muse", "依頼", `href="`+letter+`"`)
+	if !strings.Contains(f.get(letter), `action="`+letter+`/cancel"`) {
+		t.Fatal("an open letter can be cancelled")
+	}
+	write(t, box, "muse", "wait", nil)
+	write(t, box, "muse", "reply", map[string]any{"id": id, "body": evil, "outcome": "needs_human"})
+	inOrder(t, f.get(letter), "返事あり", "claude → muse", "muse の返事", "あなたの判断が必要", "まだ読んでいません")
+	for _, path := range []string{"/ui/mailbox", letter} {
+		body := f.get(path)
+		if strings.Contains(body, "<script>") || strings.Contains(body, "<img") || !strings.Contains(body, "alert(1)") || strings.Contains(body, " style=") {
+			t.Fatalf("%s:\n%s", path, body)
+		}
+	}
+	if strings.Contains(f.get(letter), "/cancel") {
+		t.Fatal("a closed letter has nothing to cancel")
+	}
+	if rec := f.post(letter+"/cancel", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("cancel of a closed letter = %d", rec.Code)
+	}
+	if rec := f.do("GET", "/ui/mailbox/letters/nope", nil, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown letter = %d", rec.Code)
+	}
+
+	id = write(t, box, "claude", "send", map[string]any{"to": "muse", "subject": "s", "body": "b"})
+	if rec := f.post("/ui/mailbox/letters/"+id+"/cancel", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/ui/mailbox" {
+		t.Fatalf("cancel = %d", rec.Code)
+	}
+	if !strings.Contains(f.get("/ui/mailbox"), "取り消し") {
+		t.Fatal("the list must show the cancelled letter")
+	}
+}
+
+func TestMailboxUI_StopBlocksBothSides(t *testing.T) {
+	f, box := newMailboxUI(t)
+	if rec := f.post("/ui/mailbox/stop", nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("stop = %d", rec.Code)
+	}
+	if !strings.Contains(f.get("/ui/mailbox"), "止めています") {
+		t.Fatal("the page must say that it is stopped")
+	}
+	for agent, args := range map[string]string{"claude": `{"to":"muse","subject":"s","body":"b"}`, "muse": `{"subject":"s","body":"b"}`} {
+		if _, err := box.Call(context.Background(), agent, "send", json.RawMessage(args)); err == nil {
+			t.Fatalf("%s can still send", agent)
+		}
+	}
+	if rec := f.post("/ui/mailbox/resume", nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("resume = %d", rec.Code)
+	}
+	write(t, box, "muse", "send", map[string]any{"subject": "s", "body": "b"})
+}

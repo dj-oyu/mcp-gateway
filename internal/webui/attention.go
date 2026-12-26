@@ -32,12 +32,16 @@ const defaultHours = 24
 var attentionHTML string
 
 var attentionTmpl = template.Must(template.New("attention").Funcs(template.FuncMap{
-	"kind":     func(v string) string { return kindNames[v] },
-	"needs":    func(v string) string { return needsNames[v] },
-	"place":    place,
-	"delivery": deliveryName,
-	"iso":      func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
-	"utc":      func(t time.Time) string { return t.UTC().Format("01-02 15:04 UTC") },
+	"kind":        func(v string) string { return kindNames[v] },
+	"needs":       func(v string) string { return needsNames[v] },
+	"place":       place,
+	"delivery":    deliveryName,
+	"letterState": func(v string) string { return letterStates[v] },
+	"letterKind":  func(v string) string { return letterKinds[v] },
+	"outcome":     func(v string) string { return replyOutcomes[v] },
+	"letterOpen":  store.MailboxLetter.Open,
+	"iso":         func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+	"utc":         func(t time.Time) string { return t.UTC().Format("01-02 15:04 UTC") },
 }).Parse(attentionHTML))
 
 var kindNames = map[string]string{

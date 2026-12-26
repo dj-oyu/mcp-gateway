@@ -17,6 +17,7 @@ import (
 
 	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
+	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
 	"github.com/dj-oyu/mcp-gateway/internal/oauth"
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
 	"github.com/dj-oyu/mcp-gateway/internal/setup"
@@ -39,6 +40,7 @@ type Config struct {
 	Dispatcher       *dispatcher.Dispatcher
 	Setup            *setup.Service     // needs Attention
 	Attention        *attention.Service // nil leaves the attention screens out
+	Mailbox          *mailbox.Service   // nil leaves the mailbox screens out
 	AttentionStale   time.Duration      // silence after which a running source is "unknown"
 	PhoneEnabled     bool               // ntfy delivery is configured
 	TalkURL          string             // mcp-talk; empty hides the links
@@ -58,6 +60,7 @@ type Server struct {
 	loginLimiter     *oauth.RateLimiter
 	attn             *attention.Service
 	setup            *setup.Service
+	box              *mailbox.Service
 	attentionStale   time.Duration
 	phoneOn          bool
 	talkURL          string
@@ -82,6 +85,7 @@ func NewServer(cfg Config) *Server {
 		loginLimiter:     oauth.NewRateLimiter(20, 60, time.Minute, clock),
 		attn:             cfg.Attention,
 		setup:            cfg.Setup,
+		box:              cfg.Mailbox,
 		attentionStale:   cfg.AttentionStale,
 		phoneOn:          cfg.PhoneEnabled,
 		talkURL:          cfg.TalkURL,
@@ -98,6 +102,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ui/api/status", s.handleAPIStatus)
 	if s.attn != nil {
 		s.registerAttentionRoutes(mux)
+	}
+	if s.box != nil {
+		s.registerMailboxRoutes(mux)
 	}
 	mux.HandleFunc("/ui/proxy/{server}", s.handleProxyRedirect)
 	mux.HandleFunc("/ui/proxy/{server}/{rest...}", s.handleProxy)

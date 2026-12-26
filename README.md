@@ -28,7 +28,7 @@ Tailnet 限定の Internal Listener（`GW_INTERNAL_TOKEN` による Bearer 認�
 
 ## ドキュメント・形式仕様
 
-- 人間可読仕様書: [docs/spec/00-overview.md](docs/spec/00-overview.md) / [01-oauth21.md](docs/spec/01-oauth21.md) / [02-discovery-and-vfs.md](docs/spec/02-discovery-and-vfs.md) / [03-concurrency-and-jobs.md](docs/spec/03-concurrency-and-jobs.md) / [06-attention.md](docs/spec/06-attention.md)（実装中） / [07-conversation.md](docs/spec/07-conversation.md)（実装中）
+- 人間可読仕様書: [docs/spec/00-overview.md](docs/spec/00-overview.md) / [01-oauth21.md](docs/spec/01-oauth21.md) / [02-discovery-and-vfs.md](docs/spec/02-discovery-and-vfs.md) / [03-concurrency-and-jobs.md](docs/spec/03-concurrency-and-jobs.md) / [06-attention.md](docs/spec/06-attention.md)（実装中） / [07-conversation.md](docs/spec/07-conversation.md)（実装中） / [08-agent-mailbox.md](docs/spec/08-agent-mailbox.md)（実装中）
 - 機械可読 Quint 仕様: [spec/quint/oauth21.qnt](spec/quint/oauth21.qnt), [spec/quint/registry.qnt](spec/quint/registry.qnt), [spec/quint/dispatcher.qnt](spec/quint/dispatcher.qnt)
 - PC・ボードを増やす（AI アプリの確認待ちを集める）: [deploy/hooks/README.md](deploy/hooks/README.md)
 - RDK X5 デプロイプロファイル: [deploy/rdk-x5/README.md](deploy/rdk-x5/README.md)

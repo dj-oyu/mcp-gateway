@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/dj-oyu/mcp-gateway/internal/attention"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
+	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/registry"
 )
@@ -39,6 +41,12 @@ type Attention interface {
 	ReadFile(ctx context.Context, name string) (string, error)
 }
 
+// Mailbox is the built-in feature for letters between agents (internal/mailbox).
+type Mailbox interface {
+	Visible(ctx context.Context) bool
+	AgentCommand(ctx context.Context, args []string, stdin string) (string, error)
+}
+
 type ResourceReader interface {
 	ReadResource(ctx context.Context, serverURL, uri string) (string, error)
 }
@@ -55,6 +63,7 @@ type Executor struct {
 	disp    *dispatcher.Dispatcher
 	resRead ResourceReader
 	attn    Attention // nil when not mounted
+	box     Mailbox   // nil when not mounted
 }
 
 func New(reg *registry.Registry, disp *dispatcher.Dispatcher, resRead ResourceReader) *Executor {
@@ -69,6 +78,28 @@ func New(reg *registry.Registry, disp *dispatcher.Dispatcher, resRead ResourceRe
 func (e *Executor) MountAttention(a Attention) {
 	e.attn = a
 	e.reg.RegisterBuiltin(registry.ToolDef{Name: "notify", Description: attention.NotifyDescription})
+}
+
+const mailboxTool = "agent"
+
+// MountMailbox adds /mcp/tools/agent for the callers that have a mailbox. Call it before serving.
+func (e *Executor) MountMailbox(m Mailbox) {
+	e.box = m
+	e.reg.RegisterBuiltin(registry.ToolDef{Name: mailboxTool, Description: mailbox.AgentDescription})
+}
+
+// hidden reports whether the caller must not know about a tool.
+func (e *Executor) hidden(ctx context.Context, t registry.ExposedTool) bool {
+	return t.Builtin && t.ExposedName == mailboxTool && !e.box.Visible(ctx)
+}
+
+func (e *Executor) listTools(ctx context.Context) []registry.ExposedTool {
+	return slices.DeleteFunc(e.reg.ListExposedTools(), func(t registry.ExposedTool) bool { return e.hidden(ctx, t) })
+}
+
+func (e *Executor) resolveTool(ctx context.Context, name string) (registry.ExposedTool, bool) {
+	t, ok := e.reg.ResolveTool(name)
+	return t, ok && !e.hidden(ctx, t)
 }
 
 // attentionFiles returns the full paths under /mcp/attention.
@@ -191,7 +222,7 @@ func (e *Executor) cmdLS(ctx context.Context, args []string) ExecResult {
 			lines = append(lines, path.Base(f))
 		}
 	case p == "/mcp/tools":
-		for _, t := range e.reg.ListExposedTools() {
+		for _, t := range e.listTools(ctx) {
 			if longFmt {
 				lines = append(lines, fmt.Sprintf("%s\t[%s]\t%s", t.ExposedName, t.Server, t.Tool.Description))
 			} else {
@@ -266,7 +297,7 @@ func (e *Executor) readVirtualFile(ctx context.Context, p string) (string, error
 		return string(raw) + "\n", nil
 	case strings.HasPrefix(p, "/mcp/tools/"):
 		name := strings.TrimPrefix(p, "/mcp/tools/")
-		t, ok := e.reg.ResolveTool(name)
+		t, ok := e.resolveTool(ctx, name)
 		if !ok {
 			return "", fmt.Errorf("tool not found: %s", p)
 		}
@@ -475,7 +506,7 @@ func (e *Executor) collectFilesUnder(ctx context.Context, p string, recursive bo
 	var files []string
 	switch {
 	case p == "/mcp/tools" && recursive:
-		for _, t := range e.reg.ListExposedTools() {
+		for _, t := range e.listTools(ctx) {
 			files = append(files, "/mcp/tools/"+t.ExposedName)
 		}
 	case p == "/mcp/resources" && recursive:
@@ -547,7 +578,7 @@ func (e *Executor) cmdFind(ctx context.Context, args []string) ExecResult {
 		node{"/mcp/resources", true},
 		node{"/mcp/jobs", true},
 	)
-	for _, t := range e.reg.ListExposedTools() {
+	for _, t := range e.listTools(ctx) {
 		all = append(all, node{"/mcp/tools/" + t.ExposedName, false})
 	}
 	for _, s := range e.reg.ListServers() {
@@ -612,7 +643,7 @@ func (e *Executor) cmdTool(ctx context.Context, sessionID, rawPath string, args 
 	var resolved registry.ExposedTool
 	var ok bool
 	if strings.HasPrefix(p, "/mcp/tools/") {
-		resolved, ok = e.reg.ResolveTool(strings.TrimPrefix(p, "/mcp/tools/"))
+		resolved, ok = e.resolveTool(ctx, strings.TrimPrefix(p, "/mcp/tools/"))
 	} else if strings.HasPrefix(p, "/mcp/servers/") {
 		parts := strings.Split(strings.TrimPrefix(p, "/mcp/servers/"), "/")
 		if len(parts) == 3 && parts[1] == "tools" {
@@ -624,7 +655,7 @@ func (e *Executor) cmdTool(ctx context.Context, sessionID, rawPath string, args 
 	}
 
 	if resolved.Builtin {
-		return e.cmdNotify(ctx, resolved, args, stdin)
+		return e.cmdBuiltin(ctx, resolved, args, stdin)
 	}
 
 	toolArgs := make(map[string]any)
@@ -707,12 +738,19 @@ func (e *Executor) cmdTool(ctx context.Context, sessionID, rawPath string, args 
 	return ExecResult{Stdout: out, Content: richContent, ExitCode: 0}
 }
 
-// cmdNotify runs the only built-in tool. Without arguments it explains itself.
-func (e *Executor) cmdNotify(ctx context.Context, tool registry.ExposedTool, args []string, stdin string) ExecResult {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+// cmdBuiltin runs a tool of the gateway itself. Without arguments it explains itself.
+func (e *Executor) cmdBuiltin(ctx context.Context, tool registry.ExposedTool, args []string, stdin string) ExecResult {
+	help := len(args) == 0 || args[0] == "--help" || args[0] == "-h"
+	run := func() (string, error) { return e.attn.NotifyCommand(ctx, args, stdin) }
+	if tool.ExposedName == mailboxTool {
+		// The operation comes first here, so the help flag may follow it.
+		help = help || slices.Contains([]string{"--help", "-h"}, args[len(args)-1])
+		run = func() (string, error) { return e.box.AgentCommand(ctx, args, stdin) }
+	}
+	if help {
 		return ExecResult{Stdout: formatToolHelp(tool), ExitCode: 0}
 	}
-	out, err := e.attn.NotifyCommand(ctx, args, stdin)
+	out, err := run()
 	if err != nil {
 		return ExecResult{Stderr: err.Error(), ExitCode: 1}
 	}
@@ -757,6 +795,9 @@ func (e *Executor) cmdKill(args []string) ExecResult {
 
 func formatToolHelp(t registry.ExposedTool) string {
 	if t.Builtin {
+		if t.ExposedName == mailboxTool {
+			return mailbox.AgentHelp
+		}
 		return attention.NotifyHelp
 	}
 	var b strings.Builder

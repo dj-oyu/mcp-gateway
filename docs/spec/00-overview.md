@@ -15,6 +15,7 @@
 | [05-webui-and-proxy.md](./05-webui-and-proxy.md) | [`webui.qnt`](../../spec/quint/webui.qnt) | Web コンソール、Google OIDC セッション、バックエンド UI のリバースプロキシ |
 | [06-attention.md](./06-attention.md)（実装中） | [`attention.qnt`](../../spec/quint/attention.qnt) | 人間待ちの集約、優先度つき一覧と工程表、ntfy.sh・サイネージへの配達 |
 | [07-conversation.md](./07-conversation.md)（実装中） | [`conversation.qnt`](../../spec/quint/conversation.qnt) | Tailnet だけから会話の履歴・画像を見て返信する別プロセス |
+| [08-agent-mailbox.md](./08-agent-mailbox.md)（実装中） | [`mailbox.qnt`](../../spec/quint/mailbox.qnt) | AI エージェント同士の依頼と返事の受信箱、受信箱だけの入口 `/agents/mcp` |
 
 ## 2. ネットワーク境界とリスナー分離
 
@@ -22,7 +23,7 @@ Go Gateway は **2 つの独立した HTTP リスナー** を起動し、公開�
 
 | リスナー | デフォルト Bind | 公開範囲 | 認証方式 | 主なエンドポイント |
 | :--- | :--- | :--- | :--- | :--- |
-| **Public Listener** | `127.0.0.1:8080`（Tailscale Funnel `:443` の背後） | インターネット（HTTPS 終端は Funnel） | OAuth 2.1 Bearer（`.well-known`・認可フロー除く） | `/.well-known/*`, `/register`, `/authorize`, `/oauth/google/callback`, `/token`, `/revoke`, `/mcp`, `/healthz` |
+| **Public Listener** | `127.0.0.1:8080`（Tailscale Funnel `:443` の背後） | インターネット（HTTPS 終端は Funnel） | OAuth 2.1 Bearer（`.well-known`・認可フロー除く） | `/.well-known/*`, `/register`, `/authorize`, `/oauth/google/callback`, `/token`, `/revoke`, `/mcp`, `/agents/mcp`（エージェントごとの鍵。[08](./08-agent-mailbox.md)）, `/healthz` |
 | **Internal Listener** | `<tailnet-ip>:9090`（または `127.0.0.1:9090`） | Tailnet 内部限定（Funnel 非公開） | Tailnet ACL + 任意で共有シークレットヘッダ | `POST /internal/register`, `DELETE /internal/register/{name}`, `GET /internal/status` |
 
 ### セキュリティ不変条件
@@ -78,6 +79,7 @@ mcp-gateway/
 | `GW_NTFY_URL` / `GW_NTFY_TOPIC_URGENT` / `GW_NTFY_TOPIC_NORMAL` / `GW_NTFY_TOKEN` | | `https://ntfy.sh` / 空 / 空 / 空 | スマホ通知の配達先。トピックは両方設定か両方省略（[06](./06-attention.md)） |
 | `GW_ATTENTION_PUSH_AFTER_SEC` | | `60` | 未解決の待ちをスマホへ送るまでの猶予（秒） |
 | `GW_ATTENTION_STALE_SEC` | | `7200` | 連絡のない作業を「不明」と表示するまでの時間（秒） |
+| `GW_MAILBOX_*` | | [08](./08-agent-mailbox.md) §6 | エージェントの受信箱の相手・期限・上限 |
 
 ## 6. SQLite スキーマ（WAL モード）
 

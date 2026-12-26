@@ -61,3 +61,25 @@ func TestInternalURL(t *testing.T) {
 		}
 	}
 }
+
+func TestMailboxPeers(t *testing.T) {
+	for in, want := range map[string]string{
+		"muse":           "muse",
+		" muse , pi-2, ": "muse|pi-2",
+		",":              "",
+		"claude":         "error",
+		"human":          "error",
+		"muse,muse":      "error",
+		"Muse":           "error",
+		"a b":            "error",
+	} {
+		peers, err := mailboxPeers(in)
+		got := strings.Join(peers, "|")
+		if err != nil {
+			got = "error"
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

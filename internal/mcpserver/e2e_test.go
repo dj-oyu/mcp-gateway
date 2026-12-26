@@ -77,6 +77,49 @@ func startMockWorker(t *testing.T, serverName string, tools []string) *httptest.
 	}))
 }
 
+// oauthLogin runs the whole OAuth 2.1 flow of a new client.
+func oauthLogin(t *testing.T, pubMux http.Handler, clientName string) (clientID, accessToken string) {
+	t.Helper()
+	regBody, _ := json.Marshal(map[string]any{"client_name": clientName, "redirect_uris": []string{"http://127.0.0.1:9999/cb"}})
+	dcrRec := httptest.NewRecorder()
+	pubMux.ServeHTTP(dcrRec, httptest.NewRequest(http.MethodPost, "/register", bytes.NewReader(regBody)))
+	var dcr struct{ ClientID string `json:"client_id"` }
+	_ = json.Unmarshal(dcrRec.Body.Bytes(), &dcr)
+
+	verifier := "e2e-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	authQ := url.Values{
+		"response_type": {"code"}, "client_id": {dcr.ClientID},
+		"redirect_uri": {"http://127.0.0.1:9999/cb"}, "code_challenge": {challenge},
+		"code_challenge_method": {"S256"},
+	}
+	authRec := httptest.NewRecorder()
+	pubMux.ServeHTTP(authRec, httptest.NewRequest(http.MethodGet, "/authorize?"+authQ.Encode(), nil))
+	gLoc, _ := url.Parse(authRec.Header().Get("Location"))
+
+	cbRec := httptest.NewRecorder()
+	pubMux.ServeHTTP(cbRec, httptest.NewRequest(http.MethodGet, "/oauth/google/callback?code=g&state="+url.QueryEscape(gLoc.Query().Get("state")), nil))
+	cbLoc, _ := url.Parse(cbRec.Header().Get("Location"))
+
+	tokForm := url.Values{
+		"grant_type": {"authorization_code"}, "code": {cbLoc.Query().Get("code")},
+		"client_id": {dcr.ClientID}, "redirect_uri": {"http://127.0.0.1:9999/cb"},
+		"code_verifier": {verifier},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokRec := httptest.NewRecorder()
+	pubMux.ServeHTTP(tokRec, tokReq)
+	var tok struct{ AccessToken string `json:"access_token"` }
+	_ = json.Unmarshal(tokRec.Body.Bytes(), &tok)
+	if tok.AccessToken == "" {
+		t.Fatalf("failed to obtain access token: %s", tokRec.Body.String())
+	}
+	return dcr.ClientID, tok.AccessToken
+}
+
 func TestE2E_OAuthDiscoveryVFSAndZeroCrossTalk(t *testing.T) {
 	// 1. Start two independent mock MCP workers
 	espWorker := startMockWorker(t, "esp-broker", []string{"status", "flash"})
@@ -141,48 +184,12 @@ func TestE2E_OAuthDiscoveryVFSAndZeroCrossTalk(t *testing.T) {
 	}
 
 	// 4. Complete OAuth 2.1 flow to obtain Bearer access token
-	regBody, _ := json.Marshal(map[string]any{"client_name": "gemini-cli", "redirect_uris": []string{"http://127.0.0.1:9999/cb"}})
-	dcrRec := httptest.NewRecorder()
-	pubMux.ServeHTTP(dcrRec, httptest.NewRequest(http.MethodPost, "/register", bytes.NewReader(regBody)))
-	var dcr struct{ ClientID string `json:"client_id"` }
-	_ = json.Unmarshal(dcrRec.Body.Bytes(), &dcr)
-
-	verifier := "e2e-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-
-	authQ := url.Values{
-		"response_type": {"code"}, "client_id": {dcr.ClientID},
-		"redirect_uri": {"http://127.0.0.1:9999/cb"}, "code_challenge": {challenge},
-		"code_challenge_method": {"S256"},
-	}
-	authRec := httptest.NewRecorder()
-	pubMux.ServeHTTP(authRec, httptest.NewRequest(http.MethodGet, "/authorize?"+authQ.Encode(), nil))
-	gLoc, _ := url.Parse(authRec.Header().Get("Location"))
-
-	cbRec := httptest.NewRecorder()
-	pubMux.ServeHTTP(cbRec, httptest.NewRequest(http.MethodGet, "/oauth/google/callback?code=g&state="+url.QueryEscape(gLoc.Query().Get("state")), nil))
-	cbLoc, _ := url.Parse(cbRec.Header().Get("Location"))
-
-	tokForm := url.Values{
-		"grant_type": {"authorization_code"}, "code": {cbLoc.Query().Get("code")},
-		"client_id": {dcr.ClientID}, "redirect_uri": {"http://127.0.0.1:9999/cb"},
-		"code_verifier": {verifier},
-	}
-	tokReq := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(tokForm.Encode()))
-	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	tokRec := httptest.NewRecorder()
-	pubMux.ServeHTTP(tokRec, tokReq)
-	var tok struct{ AccessToken string `json:"access_token"` }
-	_ = json.Unmarshal(tokRec.Body.Bytes(), &tok)
-	if tok.AccessToken == "" {
-		t.Fatalf("failed to obtain access token: %s", tokRec.Body.String())
-	}
+	clientID, accessToken := oauthLogin(t, pubMux, "gemini-cli")
 
 	callMCP := func(sessionID string, id int, method string, params any) (*httptest.ResponseRecorder, map[string]any) {
 		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(raw))
-		req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+		req.Header.Set("Authorization", "Bearer "+accessToken)
 		req.Header.Set("Content-Type", "application/json")
 		if sessionID != "" {
 			req.Header.Set("Mcp-Session-Id", sessionID)
@@ -228,7 +235,7 @@ func TestE2E_OAuthDiscoveryVFSAndZeroCrossTalk(t *testing.T) {
 		t.Fatalf("notify: %s", out)
 	}
 	open, err := st.ListOpenAttentionItems(context.Background())
-	if err != nil || len(open) != 1 || open[0].Event.Principal != "oauth:"+dcr.ClientID || open[0].Event.Label != "job-1 (gemini-cli)" {
+	if err != nil || len(open) != 1 || open[0].Event.Principal != "oauth:"+clientID || open[0].Event.Label != "job-1 (gemini-cli)" {
 		t.Fatalf("open = %+v err=%v", open, err)
 	}
 	if out, isErr := run("cat /mcp/attention/open"); isErr || !strings.Contains(out, "A or B?") {

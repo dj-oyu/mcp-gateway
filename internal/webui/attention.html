@@ -70,6 +70,7 @@
   <a href="/ui/attention/history"{{if eq .Active "history"}} aria-current="page"{{end}}>履歴</a>
   <a href="/ui/attention/devices"{{if eq .Active "devices"}} aria-current="page"{{end}}>機器</a>
   <a href="/ui/attention/setup"{{if eq .Active "setup"}} aria-current="page"{{end}}>導入</a>
+  <a href="/ui/mailbox"{{if or (eq .Active "mailbox") (eq .Active "letter")}} aria-current="page"{{end}}>受信箱</a>
   <a class="console" href="/ui/">MCP Gateway Console</a>
 </header>
 <main>
@@ -319,4 +320,78 @@
   <p>取り除くときは、Windows は末尾に <code>-Uninstall</code>、Linux は <code>--uninstall</code> を付けます。</p>
   <p>Codex だけは、導入した後に Codex で <code>/hooks</code> を開き、8 件を承認してください。</p>
 </section>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "letter-badge"}}<span class="badge k-{{if eq .State "replied"}}done{{else if eq .State "waiting"}}blocked{{else if eq .State "received"}}running{{else if eq .State "expired"}}failed{{else}}closed{{end}}">{{letterState .State}}</span>{{end}}
+
+{{define "mailbox"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .View}}
+{{if .NewKey}}<section role="status">
+  <h1>{{.NewAgent}} の鍵を発行しました</h1>
+  <p>この画面を離れると二度と表示できません。{{.NewAgent}} の秘密情報の入力欄に登録し、会話には貼らないでください。</p>
+  <p class="meta">接続先</p>
+  <pre>{{.Issuer}}/agents/mcp</pre>
+  <p class="meta">認証（Authorization ヘッダー）</p>
+  <pre>Bearer {{.NewKey}}</pre>
+</section>{{end}}
+{{with .Error}}<section><p class="problem" role="alert">{{.}}</p></section>{{end}}
+<section>
+  <h1>エージェント同士の手紙</h1>
+  {{if .StoppedAt.IsZero}}<form method="post" action="/ui/mailbox/stop" data-confirm="すべてのやり取りを止めますか？ 届いている手紙は残ります。">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    <p>やり取りできます。</p>
+    <button>すべて止める</button>
+  </form>{{else}}<form method="post" action="/ui/mailbox/resume">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    <p class="problem">{{template "time" .StoppedAt}} から止めています。送信も受信もできません。</p>
+    <button>再開する</button>
+  </form>{{end}}
+</section>
+<section>
+  <h1>エージェント</h1>
+  <ul>
+    <li class="entry"><div><b>claude</b><div class="meta">この gateway に接続済みの Claude　{{if .ClaudeSeen.IsZero}}起動してからまだ見に来ていません{{else}}最後に来た時刻 {{template "time" .ClaudeSeen}}{{end}}</div></div></li>
+    {{range .Agents}}<li class="entry">
+    <div><b>{{.Name}}</b><div class="meta">{{with .Key}}鍵の発行 {{template "time" .CreatedAt}}{{else}}鍵がないため接続できません{{end}}　{{if .LastSeen.IsZero}}起動してからまだ見に来ていません{{else}}最後に来た時刻 {{template "time" .LastSeen}}{{end}}</div></div>
+    {{if .Key}}<form method="post" action="/ui/mailbox/keys/{{.Key.KeyID}}/revoke" data-confirm="{{.Name}} の鍵を止めますか？ このエージェントは受信箱を使えなくなります。">
+      <input type="hidden" name="csrf_token" value="{{$csrf}}">
+      <button>鍵を止める</button>
+    </form>{{else}}<form method="post" action="/ui/mailbox/keys">
+      <input type="hidden" name="csrf_token" value="{{$csrf}}">
+      <button name="agent" value="{{.Name}}">鍵を発行</button>
+    </form>{{end}}</li>{{end}}
+  </ul>
+</section>
+<section>
+  <h1>手紙</h1>
+  {{if .Letters}}<ul>{{range .Letters}}<li class="entry">
+    <div>
+      <div class="meta">{{template "letter-badge" .}} <b>{{.Sender}} → {{.Recipient}}</b>　{{letterKind .Kind}}　{{template "time" .CreatedAt}}</div>
+      <div class="text"><a href="/ui/mailbox/letters/{{.LetterID}}">{{.Subject}}</a></div>
+    </div></li>{{end}}</ul>
+  {{if .LettersAreMore}}<p class="meta">新しいものから {{len .Letters}} 件だけを表示しています。</p>{{end}}
+  {{else}}<p>まだありません。</p>{{end}}
+</section>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "letter"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .View}}
+<section>
+  <h1>{{template "letter-badge" .}} {{.Subject}}</h1>
+  <div class="meta"><b>{{.Sender}} → {{.Recipient}}</b>　{{letterKind .Kind}}　会話の {{.Hop}} 通目</div>
+  <pre>{{.Body}}</pre>
+  <ul class="meta">
+    <li>送信 {{template "time" .CreatedAt}}　期限 {{template "time" .ExpiresAt}}</li>
+    {{if not .ReceivedAt.IsZero}}<li>受け取り {{template "time" .ReceivedAt}}{{if .Returns}}　返事がなく箱に戻った回数 {{.Returns}}{{end}}</li>{{end}}
+    <li>手紙の番号 {{.LetterID}}　会話の番号 {{.ConversationID}}</li>
+  </ul>
+  {{if letterOpen .}}<form method="post" action="/ui/mailbox/letters/{{.LetterID}}/cancel" data-confirm="この手紙を取り消しますか？ 始まった作業は止まりません。">
+    <input type="hidden" name="csrf_token" value="{{$csrf}}">
+    <button>取り消す</button>
+  </form>{{end}}
+</section>
+{{if eq .State "replied"}}<section>
+  <h1>{{.Recipient}} の返事</h1>
+  <div class="meta"><b>{{outcome .ReplyOutcome}}</b>　{{template "time" .RepliedAt}}　{{if .ReplyReadAt.IsZero}}{{.Sender}} はまだ読んでいません{{else}}{{.Sender}} が読んだ時刻 {{template "time" .ReplyReadAt}}{{end}}</div>
+  <pre>{{.ReplyBody}}</pre>
+</section>{{end}}
+<section><a href="/ui/mailbox">一覧に戻る</a></section>
 {{end}}{{template "foot" .}}{{end}}

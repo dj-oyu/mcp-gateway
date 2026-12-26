@@ -13,6 +13,7 @@ import (
 	"github.com/dj-oyu/mcp-gateway/internal/config"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
 	"github.com/dj-oyu/mcp-gateway/internal/kvstore"
+	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpserver"
 	"github.com/dj-oyu/mcp-gateway/internal/oauth"
@@ -53,6 +54,11 @@ func main() {
 			log.Printf("attention sweep error: %v", err)
 		} else if n > 0 {
 			log.Printf("swept %d attention rows", n)
+		}
+		if n, err := st.SweepMailbox(ctx, now, cfg.MailboxRetention); err != nil {
+			log.Printf("mailbox sweep error: %v", err)
+		} else if n > 0 {
+			log.Printf("swept %d mailbox rows", n)
 		}
 	}
 	sweep()
@@ -109,10 +115,27 @@ func main() {
 		StaleAfter:    cfg.AttentionStale,
 	})
 
+	box := mailbox.New(mailbox.Config{
+		Store:      st,
+		Peers:      cfg.MailboxPeers,
+		ClientName: cfg.MailboxClient,
+		TTL:        cfg.MailboxTTL,
+		Limits: store.MailboxLimits{
+			Lease:           cfg.MailboxLease,
+			MaxReturns:      mailbox.MaxReturns,
+			PerConversation: cfg.MailboxPerConversation,
+			PerHour:         cfg.MailboxPerHour,
+			PerDay:          cfg.MailboxPerDay,
+			OpenPerPair:     cfg.MailboxOpenRequests,
+		},
+	})
+	go box.Run(ctx)
+
 	setupSvc := setup.New(setup.Config{GatewayURL: cfg.InternalURL, InternalToken: cfg.InternalToken, Dir: cfg.SetupDir})
 
 	vfsExec := vfs.New(reg, disp, backendClient)
 	vfsExec.MountAttention(attn)
+	vfsExec.MountMailbox(box)
 	mcpSrv := mcpserver.New(vfsExec)
 
 	var tunnelRunner *openaitunnel.Runner
@@ -163,6 +186,7 @@ func main() {
 		Registry:         reg,
 		Dispatcher:       disp,
 		Attention:        attn,
+		Mailbox:          box,
 		Setup:            setupSvc,
 		AttentionStale:   cfg.AttentionStale,
 		TalkURL:          cfg.TalkURL,
@@ -172,6 +196,8 @@ func main() {
 	oauthSrv.RegisterRoutes(pubMux)
 	uiSrv.RegisterRoutes(pubMux)
 	pubMux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpSrv)))
+	// Outside agents get in with a key that opens nothing else.
+	pubMux.Handle("/agents/mcp", mcpserver.NewAgentServer(box))
 	attn.RegisterPublicRoutes(pubMux)
 	pubMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
