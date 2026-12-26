@@ -7,6 +7,8 @@
 Linux SBC 上の Go Gateway が単一の OAuth 2.1 Authorization Server 兼 Protected Resource として振る舞い、外部 MCP クライアント（Gemini CLI 等）の認証・認可を 24/365 維持する。
 エンドユーザーの本人確認（Authentication）は **Google OIDC** に委譲し、設定された単一の `GW_ALLOWED_GOOGLE_SUB` に一致するアカウントのみにトークンを発行する。
 
+ほかの AI エージェントの受信箱（`/agents/mcp`）には、発行者 `{issuer}/agents` の別の入口がある。Google のログインだけを共有し、トークンは互いに使えない。[08](./08-agent-mailbox.md) §3.3 を見ること。この文書は `/mcp` の入口だけを扱う。
+
 ## 2. エンドポイント仕様
 
 ### 2.1 メタデータディスカバリー

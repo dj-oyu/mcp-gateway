@@ -20,6 +20,7 @@ module mailbox {
     expiresAt: int,
     leaseUntil: int,   // -1: not leased. A received request without a lease waits for an answer
     returns: int,
+    backs: int,        // ghost: how often it came back to the box, over its whole life
     everReceived: bool,
     replies: int,      // ghost: how many replies were accepted
     replyRead: bool,
@@ -87,9 +88,16 @@ module mailbox {
     if (not(isOpen(l))) l
     else if (t >= l.expiresAt or returns >= MAX_RETURNS)
       { ...l, state: "expired", returns: returns, leaseUntil: -1 }
-    else if (leaseOver) { ...l, state: "waiting", returns: returns, leaseUntil: -1 }
+    else if (leaseOver) { ...l, state: "waiting", returns: returns, backs: l.backs + 1, leaseUntil: -1 }
     else l
   }
+
+  // A letter that came back is new again. The implementation calls this event letter.received too.
+  pure def withReturned(evs: List[Event], before: LetterId -> Letter, after: LetterId -> Letter): List[Event] =
+    before.keys().fold(evs, (es, id) =>
+      if (after.get(id).backs > before.get(id).backs)
+        es.append({ to: after.get(id).recipient, name: "letter.returned", letter: id })
+      else es)
 
   // Letters, replies, questions and answers of a conversation, plus the reserved places: a reply for
   // each open request, and an answer for each that waits for one.
@@ -147,7 +155,7 @@ module mailbox {
       now' = now,
       letters' = settled.put(id, {
         sender: from, recipient: dest, kind: kind, conversation: c, key: key, state: "waiting",
-        expiresAt: now + TTL, leaseUntil: -1, returns: 0, everReceived: false, replies: 0, replyRead: false,
+        expiresAt: now + TTL, leaseUntil: -1, returns: 0, backs: 0, everReceived: false, replies: 0, replyRead: false,
         questions: 0, answers: 0, questionRead: true, answerRead: true,
       }),
       events' = events.append({ to: dest, name: "letter.received", letter: id }),
@@ -267,13 +275,16 @@ module mailbox {
     lastAct' = { agent: "human", what: "stop", letter: 0, before: "", at: now },
   }
 
-  action tick: bool = all {
-    now' = now + 1,
-    letters' = letters.keys().mapBy(id => settle(letters.get(id), now + 1)),
-    events' = events,
-    stopped' = stopped,
-    prev' = letters,
-    lastAct' = NO_ACT,
+  action tick: bool = {
+    val settled = letters.keys().mapBy(id => settle(letters.get(id), now + 1))
+    all {
+      now' = now + 1,
+      letters' = settled,
+      events' = withReturned(events, letters, settled),
+      stopped' = stopped,
+      prev' = letters,
+      lastAct' = NO_ACT,
+    }
   }
 
   action step = any {
@@ -330,16 +341,17 @@ module mailbox {
       }
     }
 
-  // The log has one entry for each letter, question, answer and reply, addressed to the right side.
+  // The log has one entry for each letter, question, answer, reply and return, addressed to the right side.
   val eventsMatchLetters: bool = and {
     letters.keys().forall(id => and {
       count("letter.received", id) == 1 + letters.get(id).answers,
+      count("letter.returned", id) == letters.get(id).backs,
       count("letter.replied", id) == letters.get(id).replies + letters.get(id).questions,
     }),
     events.indices().forall(i => {
       val e = events[i]
       letters.keys().contains(e.letter) and
-        e.to == (if (e.name == "letter.received") letters.get(e.letter).recipient else letters.get(e.letter).sender)
+        e.to == (if (e.name == "letter.replied") letters.get(e.letter).sender else letters.get(e.letter).recipient)
     }),
   }
 
@@ -352,7 +364,7 @@ module mailbox {
 
   // The same limit on what was really written, without trusting `used`.
   val writtenIsBounded: bool = CONVERSATIONS.forall(c =>
-    events.select(e => letters.keys().contains(e.letter) and letters.get(e.letter).conversation == c).length()
+    events.select(e => e.name != "letter.returned" and letters.keys().contains(e.letter) and letters.get(e.letter).conversation == c).length()
       <= PER_CONVERSATION)
 
   val openRequestsAreBounded: bool = openBetween(letters, "claude", "muse") <= OPEN_PER_PAIR
@@ -430,7 +442,7 @@ module mailbox {
       .then(send("claude", "muse", "request", 1, 1))
       .then(take("muse", 1))
       .then(tick).then(tick)
-      .expect(letters.get(1).state == "waiting" and letters.get(1).returns == 1)
+      .expect(letters.get(1).state == "waiting" and letters.get(1).returns == 1 and events.length() == 2)
       .then(take("muse", 1))
       .then(tick).then(tick)
       .expect(letters.get(1).state == "expired")

@@ -23,7 +23,7 @@ Go Gateway は **2 つの独立した HTTP リスナー** を起動し、公開�
 
 | リスナー | デフォルト Bind | 公開範囲 | 認証方式 | 主なエンドポイント |
 | :--- | :--- | :--- | :--- | :--- |
-| **Public Listener** | `127.0.0.1:8080`（Tailscale Funnel `:443` の背後） | インターネット（HTTPS 終端は Funnel） | OAuth 2.1 Bearer（`.well-known`・認可フロー除く） | `/.well-known/*`, `/register`, `/authorize`, `/oauth/google/callback`, `/token`, `/revoke`, `/mcp`, `/agents/mcp`（エージェントごとの鍵。[08](./08-agent-mailbox.md)）, `/healthz` |
+| **Public Listener** | `127.0.0.1:8080`（Tailscale Funnel `:443` の背後） | インターネット（HTTPS 終端は Funnel） | OAuth 2.1 Bearer（`.well-known`・認可フロー除く） | `/.well-known/*`, `/register`, `/authorize`, `/oauth/google/callback`, `/token`, `/revoke`, `/mcp`, `/agents/*`（受信箱だけの鍵か OAuth。[08](./08-agent-mailbox.md)）, `/oauth/consent`, `/healthz` |
 | **Internal Listener** | `<tailnet-ip>:9090`（または `127.0.0.1:9090`） | Tailnet 内部限定（Funnel 非公開） | Tailnet ACL + 任意で共有シークレットヘッダ | `POST /internal/register`, `DELETE /internal/register/{name}`, `GET /internal/status` |
 
 ### セキュリティ不変条件

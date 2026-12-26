@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Peer is one outside agent, as the user registered it. See docs/spec/08-agent-mailbox.md §3.2.
+// Peer is one outside agent, as the user registered it. See docs/spec/08-agent-mailbox.md §6.1.
 type Peer struct {
 	Name        string
 	Title       string   // for people
