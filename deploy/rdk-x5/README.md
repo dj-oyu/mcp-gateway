@@ -8,6 +8,7 @@ ARM64 Linux SBC（RDK X5）上で `mcp-gateway` を 24/365 常駐させ、Tailsc
 - `gateway.env.example` — 環境変数テンプレート（`/etc/mcp-gateway/gateway.env` へコピーして使用）
 - `setup-tailscale.sh` — 既存 `:443` 競合ガード付きで `tailscale funnel --bg 8080` を永続有効化し、`GW_ISSUER_URL` / `GW_INTERNAL_ADDR` を出力するスクリプト
 - `deploy.ps1` — Windows 11 から `linux/arm64` クロスビルド → `scp` → `systemd` 更新（＋ `-EnableFunnel` で Funnel 設定）を一括実行するスクリプト。Web UI の「導入」で配るファイルも作って置く（`-SkipSetup` で省略）
+- `install-gateway.sh` — rdk-x5 の上で gateway だけを入れ替えるスクリプト。応答がおかしければ前の版に自動で戻す
 
 ## 初回セットアップ手順
 
@@ -92,6 +93,14 @@ gateway を巻き戻すには、次のようにします。新しい版が足し
 ```bash
 sudo install -m 0755 /usr/local/bin/mcp-gateway.prev /usr/local/bin/mcp-gateway && sudo systemctl restart mcp-gateway
 ```
+
+### 失敗したら自動で戻る入れ替え
+
+gateway が唯一の接続口のときは、`install-gateway.sh` を使います。起動しない、応答がおかしい、すぐ落ちる、途中で SSH が切れる、のどれでも前の版に戻します。控えは `/var/backups/mcp-gateway/<日時>/` に残り、上書きしません。
+
+1. リポジトリのフォルダで `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o <フォルダ>/mcp-gateway-linux-arm64 ./cmd/mcp-gateway` を実行します。
+2. 同じフォルダに `install-gateway.sh`（改行は LF）を置き、`sha256sum mcp-gateway-linux-arm64 > SHA256SUMS` で照合用のファイルを作ります。
+3. フォルダごと rdk-x5 へ送り、`sudo bash install-gateway.sh` を実行します。`status` で今の状態を見られ、`rollback` で手で戻せます。
 
 ## スマホ通知（任意）
 
