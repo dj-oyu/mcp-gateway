@@ -178,6 +178,9 @@ func (s *Service) Call(ctx context.Context, agent, tool string, raw json.RawMess
 	if err == nil {
 		text, err = encode(out)
 	}
+	if errors.Is(err, store.ErrMailboxDayLimit) {
+		s.board.dayLimit(context.WithoutCancel(ctx), agent, s.limits.PerDay)
+	}
 	if err != nil {
 		return "", explain(err, s.limits)
 	}
@@ -207,7 +210,8 @@ func explain(err error, lim store.MailboxLimits) error {
 		{store.ErrMailboxKeyReused, "同じ key で、内容の違う手紙をすでに送っています。新しい手紙には新しい key を使ってください"},
 		{store.ErrMailboxConversation, "その番号の会話はありません。conversation を省くと新しい会話になります"},
 		{store.ErrMailboxHopLimit, fmt.Sprintf("この会話は上限の %d 通に達しました。利用者に知らせたので、続けずに待ってください", lim.PerConversation)},
-		{store.ErrMailboxRateLimit, fmt.Sprintf("送れる数の上限（1 時間 %d 通、1 日 %d 通）に達しました。時間をおいてください", lim.PerHour, lim.PerDay)},
+		{store.ErrMailboxDayLimit, fmt.Sprintf("24 時間に送れる上限の %d 通に達しました。利用者に知らせたので、送り直さずに待ってください", lim.PerDay)},
+		{store.ErrMailboxRateLimit, fmt.Sprintf("1 時間に送れる上限の %d 通に達しました。時間をおいてください", lim.PerHour)},
 		{store.ErrMailboxOpenLimit, fmt.Sprintf("返事を待っている依頼が %d 件あります。返事が来てから送ってください", lim.OpenPerPair)},
 		{store.ErrMailboxNotReceived, "まだ受け取っていない依頼です。先に wait で受け取ってください"},
 		{store.ErrMailboxNotRepliable, "お知らせには返事ができません"},

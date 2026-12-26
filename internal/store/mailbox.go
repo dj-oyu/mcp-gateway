@@ -18,6 +18,7 @@ var (
 	ErrMailboxConversation  = errors.New("store: conversation does not belong to this pair")
 	ErrMailboxHopLimit      = errors.New("store: conversation reached its letter limit")
 	ErrMailboxRateLimit     = errors.New("store: sender reached its letter rate")
+	ErrMailboxDayLimit      = errors.New("store: sender reached its letters of 24 hours")
 	ErrMailboxOpenLimit     = errors.New("store: too many unanswered requests")
 	ErrMailboxNotReceived   = errors.New("store: letter has not been received yet")
 	ErrMailboxNotRepliable  = errors.New("store: only requests take a reply")
@@ -412,10 +413,12 @@ func appendMailboxEventTx(ctx context.Context, tx *sql.Tx, ev MailboxEvent, what
 
 // checkMailboxRateTx counts what the sender wrote recently, replies included.
 func checkMailboxRateTx(ctx context.Context, tx *sql.Tx, sender string, now time.Time, lim MailboxLimits) error {
+	// The day comes first: where both are used up, it is the one that lasts.
 	for _, w := range []struct {
 		window time.Duration
 		limit  int
-	}{{time.Hour, lim.PerHour}, {24 * time.Hour, lim.PerDay}} {
+		err    error
+	}{{24 * time.Hour, lim.PerDay, ErrMailboxDayLimit}, {time.Hour, lim.PerHour, ErrMailboxRateLimit}} {
 		since := now.Add(-w.window).Unix()
 		var n int
 		if err := tx.QueryRowContext(ctx,
@@ -426,7 +429,7 @@ func checkMailboxRateTx(ctx context.Context, tx *sql.Tx, sender string, now time
 			return err
 		}
 		if n >= w.limit {
-			return ErrMailboxRateLimit
+			return w.err
 		}
 	}
 	return nil
