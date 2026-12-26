@@ -50,7 +50,7 @@ func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, _ := box.Keys(context.Background())
-	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/letters/" + id + "/cancel"} {
+	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/hosts/allow", "/ui/mailbox/hosts/remove", "/ui/mailbox/letters/" + id + "/cancel"} {
 		form := url.Values{"csrf_token": {testCSRF}, "agent": {"muse"}}
 		if rec := f.do("POST", path, form, false); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s without session = %d", path, rec.Code)
@@ -175,4 +175,43 @@ func TestMailboxUI_StopBlocksBothSides(t *testing.T) {
 		t.Fatalf("resume = %d", rec.Code)
 	}
 	write(t, box, "muse", "send", map[string]any{"subject": "s", "body": "b"})
+}
+
+func TestMailboxUI_HostsAndWakes(t *testing.T) {
+	f, box := newMailboxUI(t)
+	ctx := context.Background()
+	if strings.Contains(f.get("/ui/mailbox"), "新着の知らせ") {
+		t.Fatal("nothing to show yet")
+	}
+	if _, _, err := f.st.AskMailboxCallbackHost(ctx, "muse", "hooks.example.com", f.now); err != nil {
+		t.Fatal(err)
+	}
+	host := url.Values{"agent": {"muse"}, "host": {"hooks.example.com"}}
+	inOrder(t, f.get("/ui/mailbox"), "hooks.example.com", "許可を求めています", "許可する", "断る")
+	if rec := f.post("/ui/mailbox/hosts/allow", host); rec.Code != http.StatusSeeOther {
+		t.Fatal(rec.Code)
+	}
+	if err := f.st.PutMailboxSubscription(ctx, store.MailboxSubscription{
+		ID: "sub_1", Principal: "key:1", Agent: "muse", Name: "letter.received", URL: "https://hooks.example.com/x?token=PRIVATE", Secret: "whsec_PRIVATE",
+		CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour), FailedAt: f.now, LastError: "timeout",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.AddMailboxWake(ctx, store.MailboxWake{Agent: "muse", Via: "events", Cursor: 1, LetterID: "ltr_1", At: f.now, Outcome: "http_5xx"}); err != nil {
+		t.Fatal(err)
+	}
+	page := f.get("/ui/mailbox")
+	inOrder(t, page, "hooks.example.com", "許可しています", "新しい手紙", "時間切れ", "許可を取り消す", "最近の知らせ", "MCP Events", "相手側の誤り")
+	if strings.Contains(page, "PRIVATE") {
+		t.Fatal("the address or the secret is on the screen")
+	}
+	if rec := f.post("/ui/mailbox/hosts/remove", host); rec.Code != http.StatusSeeOther {
+		t.Fatal(rec.Code)
+	}
+	if hosts, _ := box.CallbackHosts(ctx); len(hosts) != 0 {
+		t.Fatal("still allowed")
+	}
+	if rec := f.post("/ui/mailbox/hosts/allow", host); rec.Code != http.StatusNotFound {
+		t.Fatalf("a host nobody asked for = %d", rec.Code)
+	}
 }

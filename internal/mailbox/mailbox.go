@@ -1,5 +1,6 @@
 // Package mailbox lets AI agents leave letters for each other. See docs/spec/08-agent-mailbox.md.
-// Every agent comes to the gateway; the gateway never reaches out to an agent.
+// Every agent comes to the gateway to read and write. The gateway only tells some of them, in one
+// small call without any text of a letter, that something is new.
 package mailbox
 
 import (
@@ -48,6 +49,7 @@ type Config struct {
 	TTL        time.Duration // longest life of an unanswered letter
 	Adapters   []Adapter     // in addition to the phone
 	Clock      func() time.Time
+	Client     *http.Client // for tests. The one used otherwise calls only public addresses.
 }
 
 // Service holds the rules of the mailbox.
@@ -67,6 +69,12 @@ type Service struct {
 	news     map[string]chan struct{} // closed when something may be new for the agent
 	waiting  map[string]int
 	lastSeen map[string]time.Time // in RAM: an empty check must not write to the disk
+	checks   map[string][]time.Time
+
+	out         outbound
+	kicked      chan struct{} // something may be due for RunWaker
+	subscribing sync.Mutex
+	heartbeat   time.Duration // tests only
 }
 
 func New(cfg Config) *Service {
@@ -82,6 +90,10 @@ func New(cfg Config) *Service {
 	for _, p := range cfg.Pairs {
 		pairs[p] = true
 	}
+	out := newOutbound()
+	if cfg.Client != nil {
+		out.client = cfg.Client
+	}
 	return &Service{
 		store: cfg.Store, peers: cfg.Peers, pairs: pairs, clientName: strings.ToLower(cfg.ClientName),
 		limits: cfg.Limits, ttl: cfg.TTL, board: b, now: clock,
@@ -90,6 +102,9 @@ func New(cfg Config) *Service {
 		news:     make(map[string]chan struct{}),
 		waiting:  make(map[string]int),
 		lastSeen: make(map[string]time.Time),
+		checks:   make(map[string][]time.Time),
+		out:      out,
+		kicked:   make(chan struct{}, 1),
 	}
 }
 
@@ -129,6 +144,7 @@ func (s *Service) reportAbandoned(ctx context.Context, letters []store.MailboxLe
 // periodic check still finds it.
 func (s *Service) deliver(ctx context.Context, ev store.MailboxEvent) {
 	s.wake(ev.Recipient)
+	s.kick()
 	for _, a := range s.adapters {
 		if err := a.Deliver(ctx, ev); err != nil {
 			log.Printf("mailbox: deliver %s: %v", ev.EventID, err)

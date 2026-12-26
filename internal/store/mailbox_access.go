@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS mbx_subscriptions (
     acked_cursor INTEGER NOT NULL,
     pending_cursor INTEGER NOT NULL DEFAULT 0,
     message_id TEXT NOT NULL DEFAULT '',
+    wake_seq INTEGER NOT NULL DEFAULT 0,
     tries INTEGER NOT NULL DEFAULT 0,
     next_try_at INTEGER NOT NULL DEFAULT 0,
     delivered_at INTEGER,
@@ -339,24 +340,30 @@ func (s *Store) ListMailboxCallbackHosts(ctx context.Context) ([]MailboxCallback
 
 // ---- Events and subscriptions ----
 
-// ListMailboxEvents returns the events for an agent with one of the names after a position, and the
-// newest position it looked at. truncated means that some after the position have been deleted.
-func (s *Store) ListMailboxEvents(ctx context.Context, agent, name string, after int64, limit int) (evs []MailboxEvent, last int64, truncated bool, err error) {
-	var trimmed int64
+// MailboxPosition is where the events of an agent end, and up to where they have been deleted.
+func (s *Store) MailboxPosition(ctx context.Context, agent string) (last, trimmed int64, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT last_cursor, trimmed_cursor FROM mbx_positions WHERE recipient = ?`, agent).Scan(&last, &trimmed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, 0, false, nil
+		return 0, 0, nil
 	}
-	if err != nil {
+	return last, trimmed, err
+}
+
+// LastMailboxEventBefore returns the position of the last event older than t, or 0.
+func (s *Store) LastMailboxEventBefore(ctx context.Context, agent string, t time.Time) (cursor int64, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(cursor), 0) FROM mbx_events WHERE recipient = ? AND at < ?`, agent, t.Unix()).Scan(&cursor)
+	return cursor, err
+}
+
+// ListMailboxEvents returns the events for an agent with one of the names after a position, oldest
+// first, and the position up to which there are no others. more means that the limit cut them off.
+func (s *Store) ListMailboxEvents(ctx context.Context, agent, name string, after int64, limit int) (evs []MailboxEvent, upTo int64, more bool, err error) {
+	if upTo, _, err = s.MailboxPosition(ctx, agent); err != nil {
 		return nil, 0, false, err
-	}
-	truncated = after < trimmed || after > last // the second: a position of some other database
-	if after > last {
-		after = trimmed
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT cursor, event_id, letter_id, conversation_id, sender, kind, at FROM mbx_events
-		 WHERE recipient = ? AND name = ? AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT ?`, agent, name, after, last, limit+1)
+		 WHERE recipient = ? AND name = ? AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT ?`, agent, name, after, upTo, limit+1)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -371,10 +378,10 @@ func (s *Store) ListMailboxEvents(ctx context.Context, agent, name string, after
 		evs = append(evs, ev)
 	}
 	if len(evs) > limit {
-		evs = evs[:limit]
-		last = evs[limit-1].Cursor
+		evs, more = evs[:limit], true
+		upTo = evs[limit-1].Cursor
 	}
-	return evs, last, truncated, rows.Err()
+	return evs, upTo, more, rows.Err()
 }
 
 // NextUnreadMailboxEvent returns the first event after a position whose letter, reply or question
@@ -423,6 +430,7 @@ type MailboxSubscription struct {
 	Acked       int64  // every unread event up to here was delivered
 	Pending     int64  // the event that is being delivered, or 0
 	MessageID   string // of Pending; the same on every try
+	WakeSeq     int64  // the MailboxWake of Pending
 	Tries       int
 	NextTry     time.Time
 	DeliveredAt time.Time
@@ -431,7 +439,7 @@ type MailboxSubscription struct {
 }
 
 const subscriptionColumns = `sub_id, principal, agent, name, url, secret, old_secret, old_secret_until, created_at,
-	COALESCE(expires_at, 0), acked_cursor, pending_cursor, message_id, tries, next_try_at, COALESCE(delivered_at, 0), COALESCE(failed_at, 0), last_error`
+	COALESCE(expires_at, 0), acked_cursor, pending_cursor, message_id, wake_seq, tries, next_try_at, COALESCE(delivered_at, 0), COALESCE(failed_at, 0), last_error`
 
 func unixOrZero(ts int64) time.Time {
 	if ts == 0 {
@@ -451,7 +459,7 @@ func scanSubscription(scan func(...any) error) (MailboxSubscription, error) {
 	var b MailboxSubscription
 	var oldUntil, created, expires, next, delivered, failed int64
 	err := scan(&b.ID, &b.Principal, &b.Agent, &b.Name, &b.URL, &b.Secret, &b.OldSecret, &oldUntil, &created,
-		&expires, &b.Acked, &b.Pending, &b.MessageID, &b.Tries, &next, &delivered, &failed, &b.LastError)
+		&expires, &b.Acked, &b.Pending, &b.MessageID, &b.WakeSeq, &b.Tries, &next, &delivered, &failed, &b.LastError)
 	b.OldUntil, b.CreatedAt, b.ExpiresAt = unixOrZero(oldUntil), unixOrZero(created), unixOrZero(expires)
 	b.NextTry, b.DeliveredAt, b.FailedAt = unixOrZero(next), unixOrZero(delivered), unixOrZero(failed)
 	return b, err
@@ -461,10 +469,10 @@ func scanSubscription(scan func(...any) error) (MailboxSubscription, error) {
 func (s *Store) PutMailboxSubscription(ctx context.Context, b MailboxSubscription) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT OR REPLACE INTO mbx_subscriptions (sub_id, principal, agent, name, url, secret, old_secret, old_secret_until, created_at,
-			expires_at, acked_cursor, pending_cursor, message_id, tries, next_try_at, delivered_at, failed_at, last_error)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			expires_at, acked_cursor, pending_cursor, message_id, wake_seq, tries, next_try_at, delivered_at, failed_at, last_error)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ID, b.Principal, b.Agent, b.Name, b.URL, b.Secret, b.OldSecret, zeroUnix(b.OldUntil), b.CreatedAt.Unix(),
-		nullUnix(b.ExpiresAt), b.Acked, b.Pending, b.MessageID, b.Tries, zeroUnix(b.NextTry), nullUnix(b.DeliveredAt), nullUnix(b.FailedAt), b.LastError)
+		nullUnix(b.ExpiresAt), b.Acked, b.Pending, b.MessageID, b.WakeSeq, b.Tries, zeroUnix(b.NextTry), nullUnix(b.DeliveredAt), nullUnix(b.FailedAt), b.LastError)
 	return err
 }
 
@@ -475,13 +483,25 @@ func zeroUnix(t time.Time) int64 {
 	return t.Unix()
 }
 
+// RefreshMailboxSubscription saves what a client may change on a living subscription. The delivery
+// goes on beside it.
+func (s *Store) RefreshMailboxSubscription(ctx context.Context, b MailboxSubscription) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE mbx_subscriptions SET secret = ?, old_secret = ?, old_secret_until = ?, expires_at = ? WHERE sub_id = ?`,
+		b.Secret, b.OldSecret, zeroUnix(b.OldUntil), nullUnix(b.ExpiresAt), b.ID)
+	if err != nil {
+		return err
+	}
+	return requireRow(res, ErrNotFound)
+}
+
 // UpdateMailboxDelivery saves how the delivery of a subscription goes, and nothing else, because the
 // client may have changed the rest in the meantime.
 func (s *Store) UpdateMailboxDelivery(ctx context.Context, b MailboxSubscription) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE mbx_subscriptions SET acked_cursor = MAX(acked_cursor, ?), pending_cursor = ?, message_id = ?, tries = ?, next_try_at = ?,
+		`UPDATE mbx_subscriptions SET acked_cursor = MAX(acked_cursor, ?), pending_cursor = ?, message_id = ?, wake_seq = ?, tries = ?, next_try_at = ?,
 			delivered_at = ?, failed_at = ?, last_error = ? WHERE sub_id = ?`,
-		b.Acked, b.Pending, b.MessageID, b.Tries, zeroUnix(b.NextTry), nullUnix(b.DeliveredAt), nullUnix(b.FailedAt), b.LastError, b.ID)
+		b.Acked, b.Pending, b.MessageID, b.WakeSeq, b.Tries, zeroUnix(b.NextTry), nullUnix(b.DeliveredAt), nullUnix(b.FailedAt), b.LastError, b.ID)
 	return err
 }
 

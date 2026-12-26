@@ -142,6 +142,16 @@ func main() {
 		},
 	})
 	go box.Run(ctx)
+	woken := make(chan struct{})
+	go func() {
+		defer close(woken)
+		box.RunWaker(ctx)
+	}()
+	// Runs before the store closes, so the last outcome is saved.
+	defer func() {
+		stop()
+		<-woken
+	}()
 
 	setupSvc := setup.New(setup.Config{GatewayURL: cfg.InternalURL, InternalToken: cfg.InternalToken, Dir: cfg.SetupDir})
 

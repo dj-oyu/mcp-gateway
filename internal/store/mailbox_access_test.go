@@ -152,11 +152,14 @@ func TestMailboxUnreadEvents(t *testing.T) {
 	if id, c := next("claude", "letter.replied", 0); id != a || c != 2 {
 		t.Fatal(id, c)
 	}
-	evs, last, truncated, err := f.st.ListMailboxEvents(f.ctx, "muse", "letter.received", 0, 2)
-	if err != nil || len(evs) != 2 || last != 2 || truncated {
-		t.Fatal(evs, last, truncated, err)
+	evs, upTo, more, err := f.st.ListMailboxEvents(f.ctx, "muse", "letter.received", 0, 2)
+	if err != nil || len(evs) != 2 || upTo != 2 || !more {
+		t.Fatal(evs, upTo, more, err)
 	}
-	if _, last, truncated, _ := f.st.ListMailboxEvents(f.ctx, "muse", "letter.received", 99, 2); !truncated || last == 99 {
-		t.Fatal("a position from elsewhere must be reported")
+	if evs, upTo, more, _ = f.st.ListMailboxEvents(f.ctx, "muse", "letter.received", upTo, 2); len(evs) != 1 || upTo != 3 || more {
+		t.Fatal(evs, upTo, more)
+	}
+	if c, err := f.st.LastMailboxEventBefore(f.ctx, "muse", f.now); err != nil || c != 2 {
+		t.Fatal(c, err)
 	}
 }

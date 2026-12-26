@@ -9,7 +9,10 @@ import (
 	"github.com/dj-oyu/mcp-gateway/internal/store"
 )
 
-const mailboxListSize = 100
+const (
+	mailboxListSize = 100
+	wakeListSize    = 20
+)
 
 var letterStates = map[string]string{
 	"waiting": "待ち", "received": "受け取り済み", "replied": "返事あり", "expired": "期限切れ", "cancelled": "取り消し",
@@ -18,6 +21,15 @@ var letterStates = map[string]string{
 var letterKinds = map[string]string{"request": "依頼", "notice": "お知らせ"}
 
 var replyOutcomes = map[string]string{"done": "できた", "cannot": "できない", "failed": "試したが失敗した", "needs_human": "あなたの判断が必要"}
+
+var wakeOutcomes = map[string]string{
+	"sending": "送っている途中", "ok": "届いた", "gone": "相手が受け取りをやめた", "timeout": "時間切れ",
+	"connection_refused": "つながらない", "tls_error": "証明書の誤り", "http_4xx": "断られた", "http_5xx": "相手側の誤り",
+}
+
+var eventNames = map[string]string{"letter.received": "新しい手紙", "letter.replied": "返事と質問"}
+
+var wakeWays = map[string]string{mailbox.DeliveryEvents: "MCP Events", mailbox.DeliveryPost: "鍵付き POST"}
 
 var messageKinds = map[string]string{"progress": "途中経過", "question": "質問", "answer": "質問への答え"}
 
@@ -36,6 +48,11 @@ func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/mailbox/connections/{id}/revoke", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RevokeConnection(r.Context(), r.PathValue("id"))
 	}))
+	for path, allowed := range map[string]bool{"allow": true, "remove": false} {
+		mux.HandleFunc("POST /ui/mailbox/hosts/"+path, s.mailboxAction(func(r *http.Request) error {
+			return s.box.SetCallbackHost(r.Context(), r.PostFormValue("agent"), r.PostFormValue("host"), allowed)
+		}))
+	}
 	mux.HandleFunc("POST /ui/mailbox/stop", s.mailboxAction(func(r *http.Request) error {
 		return s.box.SetStopped(r.Context(), true)
 	}))
@@ -69,6 +86,12 @@ type agentView struct {
 	Key         *store.MailboxAgentKey
 	Connections []store.MailboxConnection // made by an OAuth login; with no key and none of these, no access
 	LastSeen    time.Time
+	Posts       bool // the gateway calls its start URL
+}
+
+type hostView struct {
+	store.MailboxCallbackHost
+	Subscriptions []store.MailboxSubscription
 }
 
 type mailboxView struct {
@@ -80,6 +103,8 @@ type mailboxView struct {
 	NewKey         string // in this response only
 	Issuer, Error  string
 	LettersAreMore bool
+	Hosts          []hostView
+	Wakes          []store.MailboxWake
 }
 
 func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess store.UISession, status int, v mailboxView) {
@@ -101,7 +126,7 @@ func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess stor
 	}
 	for _, p := range s.box.Peers() {
 		name := p.Name
-		a := agentView{Name: name, Title: p.Title, LastSeen: s.box.LastSeen(name)}
+		a := agentView{Name: name, Title: p.Title, LastSeen: s.box.LastSeen(name), Posts: p.Delivery == mailbox.DeliveryPost}
 		for i := range keys {
 			if keys[i].Agent == name {
 				a.Key = &keys[i]
@@ -121,6 +146,29 @@ func (s *Server) renderMailbox(w http.ResponseWriter, r *http.Request, sess stor
 	}
 	if len(v.Letters) > mailboxListSize {
 		v.Letters, v.LettersAreMore = v.Letters[:mailboxListSize], true
+	}
+	hosts, err := s.box.CallbackHosts(ctx)
+	if err != nil {
+		uiError(w, err)
+		return
+	}
+	subs, err := s.box.Subscriptions(ctx)
+	if err != nil {
+		uiError(w, err)
+		return
+	}
+	for _, h := range hosts {
+		hv := hostView{MailboxCallbackHost: h}
+		for _, b := range subs {
+			if b.Agent == h.Agent && mailbox.CallbackHost(b.URL) == h.Host {
+				hv.Subscriptions = append(hv.Subscriptions, b)
+			}
+		}
+		v.Hosts = append(v.Hosts, hv)
+	}
+	if v.Wakes, err = s.box.Wakes(ctx, wakeListSize); err != nil {
+		uiError(w, err)
+		return
 	}
 	v.Issuer = s.issuer
 	render(w, sess, status, "mailbox", "受信箱", v)
