@@ -240,6 +240,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	_ = dashboardTmpl.Execute(w, map[string]any{
 		"CSRFToken": sess.CSRFToken,
 		"Attention": s.attn != nil,
+		"Mailbox":   s.box != nil,
 	})
 }
 
@@ -405,7 +406,8 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
 <style>
   :root { color-scheme: dark; --bg: #0f1117; --card: #181b23; --border: #2a2f3d; --text: #e6edf3; --muted: #8b949e; --ok: #3fb950; --warn: #d29922; --accent: #58a6ff; }
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--card); }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--card); }
+  nav { display: flex; gap: 8px; }
   h1 { margin: 0; font-size: 18px; }
   main { max-width: 1000px; margin: 24px auto; padding: 0 16px; display: grid; gap: 20px; }
   section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
@@ -415,14 +417,14 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
   .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
   .online { background: rgba(63,185,80,.15); color: var(--ok); }
   .other { background: rgba(210,153,34,.15); color: var(--warn); }
-  a.btn, button.btn { display: inline-block; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: #21262d; color: var(--accent); text-decoration: none; cursor: pointer; font-size: 13px; }
+  a.btn, button.btn { display: inline-block; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: #21262d; color: var(--accent); text-decoration: none; cursor: pointer; font-size: 13px; white-space: nowrap; }
   a.btn:hover, button.btn:hover { background: #30363d; }
 </style>
 </head>
 <body>
 <header>
   <h1>MCP Gateway Console</h1>
-  {{if .Attention}}<a class="btn" href="/ui/attention">ベル</a>{{end}}
+  <nav>{{if .Attention}}<a class="btn" href="/ui/attention">ベル</a>{{end}}{{if .Mailbox}}<a class="btn" href="/ui/mailbox">受信箱</a>{{end}}</nav>
   <form method="post" action="/ui/logout">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <button class="btn" type="submit">Sign out</button>

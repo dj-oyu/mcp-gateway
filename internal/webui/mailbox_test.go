@@ -67,6 +67,18 @@ func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 	}
 }
 
+func TestDashboard_LinksToTheMailboxOnlyWhenItRuns(t *testing.T) {
+	const bell, mail = `href="/ui/attention">ベル</a>`, `href="/ui/mailbox">受信箱</a>`
+	with, _ := newMailboxUI(t)
+	inOrder(t, with.get("/ui/"), bell, mail)
+	with.get("/ui/mailbox") // the link leads somewhere
+
+	without := newAttUI(t).get("/ui/")
+	if !strings.Contains(without, bell) || strings.Contains(without, "/ui/mailbox") {
+		t.Fatalf("without a mailbox the first screen shows only the bell:\n%s", without)
+	}
+}
+
 func TestMailboxUI_KeyIsShownOnce(t *testing.T) {
 	f, box := newMailboxUI(t)
 	keyRe := regexp.MustCompile(`mga_[0-9a-f]{64}`)
