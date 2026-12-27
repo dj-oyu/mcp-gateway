@@ -191,12 +191,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	authMethod := req.TokenEndpointAuthMethod
-	if authMethod == "" {
-		authMethod = "none"
-	}
-	if authMethod != "none" {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "only token_endpoint_auth_method=none is supported")
+	// Gemini always asks for a client secret. RFC 7591 §3.2.1 lets the server register something else and
+	// say so in its answer: everyone is a public client here, and PKCE proves who asked.
+	switch req.TokenEndpointAuthMethod {
+	case "", "none", "client_secret_post", "client_secret_basic":
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "unsupported token_endpoint_auth_method")
 		return
 	}
 	clientName := req.ClientName
@@ -213,7 +213,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		ClientID:                clientID,
 		ClientName:              clientName,
 		RedirectURIs:            req.RedirectURIs,
-		TokenEndpointAuthMethod: authMethod,
+		TokenEndpointAuthMethod: "none",
 		CreatedAt:               now,
 	}
 	if err := s.store.CreateClient(r.Context(), c); err != nil {
@@ -376,6 +376,12 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
 		return
+	}
+	if id, _, ok := r.BasicAuth(); ok && r.PostForm.Get("client_id") == "" {
+		// A client that asked for client_secret_basic may name itself only here.
+		if id, err := url.QueryUnescape(id); err == nil {
+			r.PostForm.Set("client_id", id)
+		}
 	}
 	switch grant := r.PostForm.Get("grant_type"); {
 	case grant == "authorization_code" && strings.HasPrefix(r.PostForm.Get("code"), mailboxCodePrefix):

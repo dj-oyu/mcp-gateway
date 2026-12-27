@@ -129,7 +129,8 @@ func (s *Store) CreateMailboxConnection(ctx context.Context, c MailboxConnection
 }
 
 // RotateMailboxConnection exchanges a refresh token for a new pair. A refresh token that comes a
-// second time was copied by somebody, so it ends the connection.
+// second time was copied by somebody, so it ends the connection. When t names the same refresh token
+// again, that one stays valid instead, until t.RefreshExpires.
 func (s *Store) RotateMailboxConnection(ctx context.Context, refreshHash, clientID string, now time.Time, t MailboxTokens) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -161,7 +162,11 @@ func (s *Store) RotateMailboxConnection(ctx context.Context, refreshHash, client
 		}
 		return ErrTokenReuse
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE mbx_connection_tokens SET used = 1 WHERE token_hash = ?`, refreshHash); err != nil {
+	retire := `UPDATE mbx_connection_tokens SET used = 1 WHERE token_hash = ?`
+	if t.Refresh == refreshHash {
+		retire = `DELETE FROM mbx_connection_tokens WHERE token_hash = ?` // it is added again below
+	}
+	if _, err := tx.ExecContext(ctx, retire, refreshHash); err != nil {
 		return err
 	}
 	if err := addMailboxTokensTx(ctx, tx, connID, t); err != nil {

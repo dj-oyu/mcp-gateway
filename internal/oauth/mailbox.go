@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"cmp"
 	"crypto/rand"
 	_ "embed"
 	"errors"
@@ -290,7 +291,7 @@ func (s *Server) handleMailboxCodeGrant(w http.ResponseWriter, r *http.Request) 
 		refuse("invalid_target", "invalid resource indicator")
 		return
 	}
-	s.writeMailboxTokens(w, func(t store.MailboxTokens) error {
+	s.writeMailboxTokens(w, "", func(t store.MailboxTokens) error {
 		return s.store.CreateMailboxConnection(r.Context(), store.MailboxConnection{
 			ID: rand.Text(), Agent: g.agent, ClientID: g.req.ClientID, ClientName: g.clientName, CreatedAt: s.now(),
 		}, t)
@@ -298,13 +299,36 @@ func (s *Server) handleMailboxCodeGrant(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleMailboxRefresh(w http.ResponseWriter, r *http.Request) {
-	s.writeMailboxTokens(w, func(t store.MailboxTokens) error {
-		return s.store.RotateMailboxConnection(r.Context(), hashToken(r.PostForm.Get("refresh_token")), r.PostForm.Get("client_id"), s.now(), t)
+	old, keep := r.PostForm.Get("refresh_token"), ""
+	if c, err := s.store.GetClient(r.Context(), r.PostForm.Get("client_id")); err == nil && keepsRefreshToken(c.RedirectURIs) {
+		keep = old
+	}
+	s.writeMailboxTokens(w, keep, func(t store.MailboxTokens) error {
+		return s.store.RotateMailboxConnection(r.Context(), hashToken(old), r.PostForm.Get("client_id"), s.now(), t)
 	})
 }
 
-func (s *Server) writeMailboxTokens(w http.ResponseWriter, save func(store.MailboxTokens) error) {
-	access, refresh, now := mailboxAccessPrefix+rand.Text()+rand.Text(), mailboxRefreshPrefix+rand.Text()+rand.Text(), s.now()
+// keepsRefreshToken reports whether a client is Google's account linking, through which Gemini
+// connects. It goes on using the first refresh token and asks servers not to replace it, so a second
+// use is no sign of a copy there. The addresses cannot be borrowed: only Google gets the codes.
+func keepsRefreshToken(redirectURIs []string) bool {
+	for _, raw := range redirectURIs {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" {
+			return false
+		}
+		switch u.Host {
+		case "oauth-redirect.googleusercontent.com", "oauth-redirect-sandbox.googleusercontent.com", "oauth-redirect-test.googleusercontent.com":
+		default:
+			return false
+		}
+	}
+	return len(redirectURIs) > 0
+}
+
+// writeMailboxTokens answers with new tokens. With keep, the refresh token stays the same one.
+func (s *Server) writeMailboxTokens(w http.ResponseWriter, keep string, save func(store.MailboxTokens) error) {
+	access, refresh, now := mailboxAccessPrefix+rand.Text()+rand.Text(), cmp.Or(keep, mailboxRefreshPrefix+rand.Text()+rand.Text()), s.now()
 	err := save(store.MailboxTokens{
 		Access: hashToken(access), AccessExpires: now.Add(accessTokenTTL),
 		Refresh: hashToken(refresh), RefreshExpires: now.Add(refreshTokenTTL),

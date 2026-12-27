@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,6 +30,8 @@ type mbxOAuth struct {
 	box *mailbox.Service
 	mux *http.ServeMux
 	now time.Time
+
+	back string // the client's redirect_uri
 }
 
 func newMbxOAuth(t *testing.T) *mbxOAuth {
@@ -38,7 +41,7 @@ func newMbxOAuth(t *testing.T) *mbxOAuth {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	f := &mbxOAuth{t: t, st: st, mux: http.NewServeMux(), now: time.Unix(10000, 0)}
+	f := &mbxOAuth{t: t, st: st, mux: http.NewServeMux(), now: time.Unix(10000, 0), back: mbxBack}
 	clock := func() time.Time { return f.now }
 	srv := oauth.NewServer(oauth.Config{
 		IssuerURL: "https://sbc.ts.net", AllowedGoogleSub: "owner", Store: st, OIDC: &fakeOIDC{subject: "owner"}, Clock: clock,
@@ -71,7 +74,7 @@ func (f *mbxOAuth) post(path string, form url.Values, cookies ...*http.Cookie) *
 func (f *mbxOAuth) login(path, client, resource string) (id string, page *httptest.ResponseRecorder) {
 	f.t.Helper()
 	q := url.Values{
-		"response_type": {"code"}, "client_id": {client}, "redirect_uri": {mbxBack}, "state": {"st"},
+		"response_type": {"code"}, "client_id": {client}, "redirect_uri": {f.back}, "state": {"st"},
 		"code_challenge": {pkceS256(mbxVerifier)}, "code_challenge_method": {"S256"},
 	}
 	if resource != "" {
@@ -94,7 +97,7 @@ func (f *mbxOAuth) answer(id string, page *httptest.ResponseRecorder, answer, ag
 	rec := f.post("/oauth/consent", url.Values{"id": {id}, "answer": {answer}, "agent": {agent}}, page.Result().Cookies()...)
 	u, err := url.Parse(strings.TrimPrefix(rec.Header().Get("Refresh"), "0;url="))
 	// The page moves on by itself, or with a press. A redirect would be held to form-action.
-	if err != nil || rec.Code != http.StatusOK || !strings.HasPrefix(u.String(), mbxBack) || u.Query().Get("state") != "st" ||
+	if err != nil || rec.Code != http.StatusOK || !strings.HasPrefix(u.String(), f.back) || u.Query().Get("state") != "st" ||
 		!strings.Contains(rec.Body.String(), `href="`+html.EscapeString(u.String())+`"`) {
 		f.t.Fatalf("%d %s %s", rec.Code, u, rec.Body)
 	}
@@ -109,7 +112,7 @@ func (f *mbxOAuth) token(path string, form url.Values) (int, map[string]any) {
 }
 
 func (f *mbxOAuth) codeForm(client, code string) url.Values {
-	return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "redirect_uri": {mbxBack}, "code_verifier": {mbxVerifier}}
+	return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "redirect_uri": {f.back}, "code_verifier": {mbxVerifier}}
 }
 
 // opens reports what a token opens.
@@ -339,5 +342,104 @@ func TestMailboxOAuth_TheHumanGetsPages(t *testing.T) {
 	}
 	if q := f.answer(id, page, "allow", "dots"); q.Get("code") == "" {
 		t.Fatal("a refused answer used the question up")
+	}
+}
+
+// Gemini's custom apps, as others have logged them: six addresses of Google's account linking, a
+// request for a client secret, and one refresh token that is used over and over.
+func TestMailboxOAuth_GeminiConnectsAndStaysConnected(t *testing.T) {
+	const own = "user_bound_custom-mcp-123-sbc_ts_net"
+	var backs []string
+	for _, host := range []string{"oauth-redirect", "oauth-redirect-sandbox", "oauth-redirect-test"} {
+		for _, way := range []string{"r", "a"} {
+			backs = append(backs, "https://"+host+".googleusercontent.com/"+way+"/"+own)
+		}
+	}
+	for _, method := range []string{"client_secret_post", "client_secret_basic"} {
+		f := newMbxOAuth(t)
+		f.back = backs[0]
+		register := func(backs []string) string {
+			body, _ := json.Marshal(map[string]any{
+				"client_name": "Google", "redirect_uris": backs, "token_endpoint_auth_method": method,
+				"grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+			})
+			rec := f.do(httptest.NewRequest(http.MethodPost, "/agents/register", strings.NewReader(string(body))))
+			var out map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusCreated || out["token_endpoint_auth_method"] != "none" || out["client_secret"] != nil {
+				t.Fatal(method, rec.Code, rec.Body)
+			}
+			return out["client_id"].(string)
+		}
+		// token sends the client's name the way that method says. There is no secret to go with it.
+		token := func(client string, form url.Values) (int, map[string]any) {
+			form.Del("client_id")
+			r := httptest.NewRequest(http.MethodPost, "/agents/token", nil)
+			if method == "client_secret_basic" {
+				r.SetBasicAuth(url.QueryEscape(client), "")
+			} else {
+				form.Set("client_id", client)
+				form.Set("client_secret", "")
+			}
+			r.Body = io.NopCloser(strings.NewReader(form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := f.do(r)
+			var out map[string]any
+			_ = json.Unmarshal(rec.Body.Bytes(), &out)
+			return rec.Code, out
+		}
+		connect := func(client string) map[string]any {
+			id, page := f.login("/agents/authorize", client, "https://sbc.ts.net/agents/mcp")
+			status, tok := token(client, f.codeForm(client, f.answer(id, page, "allow", "grok").Get("code")))
+			if status != http.StatusOK {
+				t.Fatal(method, tok)
+			}
+			return tok
+		}
+		renew := func(client string, refresh any) (int, map[string]any) {
+			return token(client, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh.(string)}})
+		}
+
+		client := register(backs)
+		first := connect(client)
+		for day := range 60 { // twice as long as a refresh token lives without being used
+			f.now = f.now.Add(24 * time.Hour)
+			status, tok := renew(client, first["refresh_token"])
+			if status != http.StatusOK || tok["refresh_token"] != first["refresh_token"] {
+				t.Fatal(method, day, status, tok)
+			}
+			if mcp, agent := f.opens(tok["access_token"]); mcp || agent != "grok" {
+				t.Fatal(method, day, mcp, agent)
+			}
+		}
+		if status, _ := renew(register(backs), first["refresh_token"]); status != http.StatusBadRequest {
+			t.Fatal("another client used the token")
+		}
+		f.now = f.now.Add(31 * 24 * time.Hour)
+		if status, _ := renew(client, first["refresh_token"]); status != http.StatusBadRequest {
+			t.Fatal("a token that nobody used for a month still works")
+		}
+		cut := connect(client)
+		if rec := f.post("/agents/revoke", url.Values{"token": {cut["refresh_token"].(string)}}); rec.Code != http.StatusOK {
+			t.Fatal(rec.Code)
+		}
+		if status, _ := renew(client, cut["refresh_token"]); status != http.StatusBadRequest {
+			t.Fatal("a cut connection came back")
+		}
+
+		// One address elsewhere, and it is not Google's account linking any more.
+		mixed := register(append([]string{"https://evil.example.com/r/" + own}, backs...))
+		tok := connect(mixed)
+		if status, next := renew(mixed, tok["refresh_token"]); status != http.StatusOK || next["refresh_token"] == tok["refresh_token"] {
+			t.Fatal(status, next)
+		}
+		if status, _ := renew(mixed, tok["refresh_token"]); status != http.StatusBadRequest {
+			t.Fatal("a refresh token works twice")
+		}
+	}
+
+	f := newMbxOAuth(t)
+	body := `{"redirect_uris":["` + backs[0] + `"],"token_endpoint_auth_method":"private_key_jwt"}`
+	if rec := f.do(httptest.NewRequest(http.MethodPost, "/agents/register", strings.NewReader(body))); rec.Code != http.StatusBadRequest {
+		t.Fatal(rec.Code)
 	}
 }

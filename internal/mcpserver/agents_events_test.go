@@ -253,6 +253,14 @@ func TestAgents_BothProtocolVersions(t *testing.T) {
 	if _, a = call(req("tools/list", ""), map[string]string{"MCP-Protocol-Version": "2025-03-26"}); len(a.Result["tools"].([]any)) != 6 || a.Result["resultType"] != nil {
 		t.Fatal(a.Result)
 	}
+	for _, v := range a.Result["tools"].([]any) { // an unattended client runs only what is marked as reading
+		tool := v.(map[string]any)
+		hints := tool["annotations"].(map[string]any)
+		name := tool["name"].(string)
+		if hints["readOnlyHint"] != (name == "show" || name == "board") || hints["destructiveHint"] != false || hints["openWorldHint"] != false {
+			t.Fatal(name, hints)
+		}
+	}
 	if _, a = call(req("tools/call", `"name":"show","arguments":{},`+meta), modern("tools/call", "=?base64?c2hvdw==?=")); a.Result["isError"] != false || a.Result["resultType"] != "complete" {
 		t.Fatal(a)
 	}
