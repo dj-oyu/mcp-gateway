@@ -1,0 +1,134 @@
+{{define "mail-style"}}
+  /* The frame is the same on every page: the header and the tabs stay where they are, and only what
+     is below them scrolls. */
+  body.mail { --mine: #1b3350; --theirs: #21262f; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100vh; height: 100dvh; }
+  body.mail main { width: 100%; max-width: 1240px; min-height: 0; margin: 0 auto; padding: 12px 12px 0; gap: 12px; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .above { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .tabs { display: flex; gap: 4px; }
+  .tabs a { padding: 8px 14px; font-size: 15px; border-radius: 99px; color: var(--muted); text-decoration: none; white-space: nowrap; }
+  .tabs a:hover { background: var(--card); color: var(--text); } .tabs a[aria-current] { background: #232a38; color: var(--text); }
+  .view { display: grid; min-height: 0; }
+  .view.letters { grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding-bottom: 12px; }
+  .view.page { grid-template-columns: minmax(0, 780px); gap: 16px; align-content: start; overflow-y: auto; scrollbar-gutter: stable; margin: 0 -4px; padding: 4px 4px 24px; } .view.page > p { margin: 0; }
+  [tabindex="-1"]:focus { outline: 0; }
+  @media (max-width: 859px) {
+    body.mail main { padding: 0; } .above { padding: 10px 12px 0; }
+    .view.letters { padding: 0; } .view.page { margin: 0; padding: 4px 12px 24px; }
+  }
+  @media (max-width: 479px) { header .gateway { display: none; } }
+
+  .dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--unknown); }
+  .dot.on { background: #53c556; border-color: #53c556; } .dot.ready { border-color: var(--blocked); }
+  .mark { flex: none; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; align-self: start; font-size: 15px; font-weight: 700; color: #0f1117; }
+  .mark.t0 { background: #e0906c; } .mark.t1 { background: #7cc4a4; } .mark.t2 { background: #8fb4ff; }
+  .mark.t3 { background: #d9a8f0; } .mark.t4 { background: #e6c767; } .mark.t5 { background: #7fd0dd; }
+  .mark.small { width: 28px; height: 28px; font-size: 12px; }
+  .s-line { font-size: 13px; font-weight: 600; }
+  .t-blocked, .t-waiting { color: var(--blocked); } .t-running { color: var(--accent); } .t-done { color: #53c556; } .t-failed { color: #ff7b72; } .t-closed { color: var(--muted); }
+  .banner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 14px; margin: 0; font-size: 14px; background: #33290f; border: 1px solid #6b5518; border-radius: 10px; }
+  .banner > :first-child { flex: 1; min-width: 200px; }
+  button.quiet { min-height: 36px; padding: 6px 12px; font-size: 13px; background: transparent; color: var(--muted); }
+  button.quiet:hover { color: var(--text); background: #21262d; }
+  button.main { background: #1f6feb; border-color: #1f6feb; color: #fff; font-weight: 600; } button.main:hover { background: #388bfd; }
+  .late { animation: late 0s .4s both; } @keyframes late { from { visibility: hidden; } }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
+
+  /* the letters */
+  .panes { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 12px; }
+  .pane { min-width: 0; overflow-y: auto; scrollbar-gutter: stable; background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+  .top { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 1; background: var(--card); }
+  .top h1 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+  a.go { font-size: 14px; white-space: nowrap; }
+  .who { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+  .who span { white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
+  .pane .banner { margin: 12px 12px 0; }
+  .threads a { display: flex; gap: 12px; padding: 12px 16px; color: inherit; text-decoration: none; border-bottom: 1px solid var(--border); }
+  .threads a:hover { background: #1e222c; }
+  .threads a > div { flex: 1; min-width: 0; }
+  .threads .line { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+  .threads .names { font-size: 13px; color: var(--muted); }
+  .threads .subject { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .threads .snippet { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .threads time { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .threads .new .subject { font-weight: 700; } .threads .new .names { color: var(--text); }
+  .threads .new time { color: var(--accent); font-weight: 700; } .threads .new time::before { content: "● "; }
+  .empty { padding: 40px 20px; text-align: center; color: var(--muted); }
+  .talk { padding: 16px; display: flex; flex-direction: column; gap: 14px; max-width: 860px; margin: 0 auto; }
+  .talk .about { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; justify-content: center; text-align: center; font-size: 13px; color: var(--muted); }
+  .said { display: flex; gap: 10px; align-items: flex-start; max-width: 88%; scroll-margin: 90px 0 24px; }
+  .said .what { min-width: 0; }
+  .said .by { font-size: 13px; color: var(--muted); margin-bottom: 4px; } .said .by b { color: var(--text); }
+  .said .bubble { width: fit-content; max-width: 100%; padding: 10px 14px; border-radius: 4px 14px 14px 14px; background: var(--theirs); border: 1px solid var(--border); font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .said .note { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .said.mine { flex-direction: row-reverse; margin-left: auto; } .said.mine .by, .said.mine .note { text-align: right; }
+  .said.mine .bubble { margin-left: auto; background: var(--mine); border-color: #2c4d75; border-radius: 14px 4px 14px 14px; }
+  .said.ask .bubble { border-color: var(--blocked); } .said.bad .bubble { border-color: var(--failed); }
+  .now-line { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: center; padding-top: 4px; }
+  .facts { text-align: center; } .facts ul { text-align: left; margin: 0 auto; width: fit-content; max-width: 100%; }
+  #jump { position: sticky; bottom: 14px; justify-self: center; margin: 0 auto 14px; display: block; border-radius: 99px; }
+  @media (max-width: 859px) {
+    .panes:not(.chosen) .reading, .panes.chosen .listing { display: none; }
+    .said { max-width: 100%; }
+    .pane { border-width: 1px 0 0; border-radius: 0; }
+    .reading .alone { display: block; padding: 14px 16px 0; }
+  }
+  @media (min-width: 860px) {
+    .panes { grid-template-columns: 360px minmax(0, 1fr); }
+    .reading a.back { display: none; }
+    .threads a[aria-current] { background: #232a38; box-shadow: inset 3px 0 var(--accent); }
+  }
+
+  /* the agents */
+  .title a { font-size: 14px; }
+  .agent { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 0 14px; }
+  .agent > div { min-width: 0; }
+  .agent h2 { margin: 0; font-size: 16px; } .agent h2 small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+  .agent .is { display: flex; gap: 8px; align-items: center; font-size: 14px; margin: 2px 0 0; }
+  dl { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 6px 12px; margin: 12px 0 0; font-size: 14px; }
+  dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0; }
+  .ways { display: grid; gap: 10px; margin-top: 12px; } .ways > div { padding: 12px 14px; background: var(--bg); border-radius: 8px; font-size: 14px; }
+  .ways p { margin: 2px 0 8px; color: var(--muted); font-size: 13px; } .ways pre { margin: 0; background: var(--card); }
+  @media (min-width: 700px) { .ways { grid-template-columns: 1fr 1fr; } }
+  form.fields { display: grid; gap: 12px; max-width: 560px; } form.fields label { display: grid; gap: 4px; font-size: 14px; } form.fields input { width: 100%; }
+  form.fields button { justify-self: start; }
+  form.line { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 4px 0; } form.line label { display: grid; gap: 4px; font-size: 14px; flex: 0 1 280px; } form.line input { width: 100%; } form.line .problem { flex-basis: 100%; margin: 0; }
+  section summary { font-size: 15px; color: var(--text); padding: 0; } section details[open] summary { margin-bottom: 10px; } .agent details { margin-top: 8px; } .agent summary { font-size: 13px; color: var(--muted); }
+  .wakes li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 6px 0; font-size: 13px; color: var(--muted); }
+
+  /* the board */
+  textarea { font: inherit; width: 100%; min-height: 96px; padding: 10px; line-height: 1.6; resize: vertical; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  .prose { font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; margin-top: 8px; }
+  .prose > * { margin: 12px 0 0; } .prose > :first-child { margin-top: 0; }
+  .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { font-size: 15px; line-height: 1.5; margin-top: 20px; } .prose h2 { font-size: 17px; } .prose h3 { font-size: 16px; }
+  .prose ul, .prose ol { list-style: disc; margin-bottom: 0; padding-left: 1.5em; } .prose ol { list-style: decimal; } .prose li { margin: 3px 0 0; } .prose li > ul, .prose li > ol, .prose li > p { margin: 3px 0 0; }
+  .prose li.task { list-style: none; margin-left: -1.4em; }
+  .prose blockquote { padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted); } .prose blockquote > * { margin: 6px 0 0; } .prose blockquote > :first-child { margin-top: 0; }
+  .prose code { padding: 2px 5px; font-size: 13px; background: var(--bg); border-radius: 4px; }
+  .prose pre { padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; white-space: pre; overflow-x: auto; overflow-wrap: normal; } .prose pre code { padding: 0; background: none; }
+  .prose .wide { overflow-x: auto; } .prose table { border-collapse: collapse; font-size: 14px; overflow-wrap: normal; } .prose th, .prose td { min-width: 5em; padding: 6px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; } .prose th { background: var(--bg); }
+  .prose .to-center { text-align: center; } .prose .to-right { text-align: right; }
+  .prose hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0 0; } .prose .raw { white-space: pre-wrap; }
+  .human { border-color: #2f7d6b; background: #14272a; }
+  .human .badge { color: #6fd3b8; }
+  .human .foot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; margin-top: 8px; }
+  form.search { display: flex; gap: 8px; } form.search input { flex: 1; min-width: 0; }
+  .posts { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .posts a { display: flex; gap: 12px; padding: 12px 16px; color: inherit; text-decoration: none; border-top: 1px solid var(--border); }
+  .posts li:first-child a { border-top: 0; } .posts a:hover { background: #1e222c; }
+  .posts a > div { flex: 1; min-width: 0; }
+  .posts .line { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+  .posts .subject { font-weight: 600; overflow-wrap: anywhere; } .posts time { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .posts .snippet { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .posts .fixed { font-size: 13px; color: #6fd3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .versions li { display: flex; gap: 12px; padding: 6px 0; font-size: 14px; }
+{{end}}
+
+{{/* The one document of all mailbox pages. The scripts in app/ make what is in main. */}}
+{{define "mailbox"}}{{template "head" .}}<noscript><section>この画面を使うには JavaScript が要ります。</section></noscript>
+</main>
+{{with .View}}<script type="application/json" id="first" nonce="{{$.Nonce}}">{{.First}}</script>
+<script nonce="{{$.Nonce}}" src="{{.Script}}"></script>{{end}}
+</body>
+</html>
+{{end}}

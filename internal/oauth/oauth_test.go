@@ -325,3 +325,57 @@ func TestOAuth_OIDCErrorReturnsAccessDenied(t *testing.T) {
 		t.Fatalf("expected error=access_denied, got %s", cbLoc.String())
 	}
 }
+
+// Gemini goes on using its first refresh token. Everyone else still gets a new one each time.
+func TestOAuth_GoogleAccountLinkingStaysConnected(t *testing.T) {
+	_, mux, now := newTestOAuthServer(t, &fakeOIDC{subject: "google-sub-owner"})
+	const back, verifier = "https://oauth-redirect.googleusercontent.com/r/project", "super-secret-pkce-verifier-value-0123456789abcdef"
+	client := registerClient(t, mux, back)
+	do := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	token := func(form url.Values) (int, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := do(req)
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err, rec.Body)
+		}
+		return rec.Code, out
+	}
+	mcp := func(access any) int {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		req.Header.Set("Authorization", "Bearer "+access.(string))
+		return do(req).Code
+	}
+
+	q := url.Values{"response_type": {"code"}, "client_id": {client}, "redirect_uri": {back}, "code_challenge": {pkceS256(verifier)}, "code_challenge_method": {"S256"}, "state": {"s"}}
+	loc, _ := url.Parse(do(httptest.NewRequest(http.MethodGet, "/authorize?"+q.Encode(), nil)).Header().Get("Location"))
+	loc, _ = url.Parse(do(httptest.NewRequest(http.MethodGet, "/oauth/google/callback?code=g&state="+url.QueryEscape(loc.Query().Get("state")), nil)).Header().Get("Location"))
+	status, first := token(url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "redirect_uri": {back}, "client_id": {client}, "code_verifier": {verifier}})
+	if status != http.StatusOK {
+		t.Fatal(status, first)
+	}
+	refresh := first["refresh_token"].(string)
+	renew := func(client string) (int, map[string]any) {
+		return token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {client}})
+	}
+	for day := range 60 { // twice as long as a refresh token lives without being used
+		*now = now.Add(24 * time.Hour)
+		status, tok := renew(client)
+		if status != http.StatusOK || tok["refresh_token"] != refresh || mcp(tok["access_token"]) != http.StatusOK {
+			t.Fatal(day, status, tok)
+		}
+	}
+	if status, _ := renew(registerClient(t, mux, back)); status != http.StatusBadRequest {
+		t.Fatal("another client used the token")
+	}
+	*now = now.Add(31 * 24 * time.Hour)
+	if status, _ := renew(client); status != http.StatusBadRequest {
+		t.Fatal("a token that nobody used for a month still works")
+	}
+}

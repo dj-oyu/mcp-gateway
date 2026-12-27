@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -233,15 +234,33 @@ func Open(dbPath string) (*Store, error) {
 			return nil, fmt.Errorf("exec %q: %w", p, err)
 		}
 	}
-	if _, err := db.Exec(schemaSQL + attentionSchemaSQL); err != nil {
+	if _, err := db.Exec(schemaSQL + attentionSchemaSQL + mailboxSchemaSQL + mailboxAccessSchemaSQL + mailboxPostsSchemaSQL); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
+	if err := addPostClient(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate posts: %w", err)
+	}
+	if dbPath != ":memory:" {
+		ownerOnly(dbPath)
 	}
 	return &Store{
 		db:       db,
 		authReqs: make(map[string]AuthRequest),
 		uiStates: make(map[string]UILoginState),
 	}, nil
+}
+
+// ownerOnly keeps other local users out of the database, which holds secrets
+// that must be sent as they are (start tokens, signing secrets).
+// SQLite gives a new WAL and shm file the mode of the database file.
+func ownerOnly(dbPath string) {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("database file mode not restricted", "file", filepath.Base(p), "err", err)
+		}
+	}
 }
 
 func (s *Store) Close() error {
@@ -278,6 +297,7 @@ func (s *Store) CreateClient(ctx context.Context, c Client) error {
 					SELECT 1 FROM oauth_token_families f
 					WHERE f.client_id = c.client_id AND f.revoked = 0
 				)
+				AND NOT EXISTS (SELECT 1 FROM mbx_connections m WHERE m.client_id = c.client_id)
 				ORDER BY c.created_at ASC
 				LIMIT ?
 			)
@@ -484,6 +504,7 @@ func (s *Store) LookupRefreshToken(ctx context.Context, refreshHash string) (Ref
 // RotateRefreshToken performs atomic refresh token rotation with reuse detection.
 // If oldRefreshHash was already used, the ENTIRE token family is immediately revoked
 // and ErrTokenReuse is returned (Quint INV: reuseRevokesEntireFamily).
+// If newRefresh is the old token, that one goes on, until its new end.
 func (s *Store) RotateRefreshToken(ctx context.Context, oldRefreshHash, clientID string, now time.Time, newAccess AccessToken, newRefresh RefreshToken) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -533,14 +554,21 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldRefreshHash, clientID
 		return ErrExpired
 	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE oauth_refresh_tokens SET used = 1 WHERE token_hash = ?`, oldRefreshHash); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO oauth_access_tokens (token_hash, family_id, client_id, subject, scope, resource, expires_at, revoked)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
 		newAccess.TokenHash, familyID, newAccess.ClientID, newAccess.Subject, newAccess.Scope, newAccess.Resource, newAccess.ExpiresAt.Unix(),
 	); err != nil {
+		return err
+	}
+	if newRefresh.TokenHash == oldRefreshHash {
+		if _, err := tx.ExecContext(ctx, `UPDATE oauth_refresh_tokens SET expires_at = ? WHERE token_hash = ?`,
+			newRefresh.ExpiresAt.Unix(), oldRefreshHash); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_refresh_tokens SET used = 1 WHERE token_hash = ?`, oldRefreshHash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,

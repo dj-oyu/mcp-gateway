@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dj-oyu/mcp-gateway/internal/store"
@@ -41,6 +42,8 @@ type Config struct {
 	AllowedGoogleSub string
 	Store            *store.Store
 	OIDC             OIDCProvider
+	MailboxAgents    func() []MailboxAgent // whom a connection to /agents/mcp may act as; nil: no mailbox
+	NewMailboxAgent  *NewMailboxAgent      // lets the human add one on the consent page; nil: not offered
 	Clock            func() time.Time
 }
 
@@ -53,6 +56,13 @@ type Server struct {
 	uiCallback       http.HandlerFunc
 	registerLimiter  *RateLimiter
 	authorizeLimiter *RateLimiter
+
+	mailboxAgents   func() []MailboxAgent
+	newMailboxAgent *NewMailboxAgent
+	adding          sync.Mutex // one answer with a new agent at a time
+	mailboxMu       sync.Mutex
+	consents        map[string]mailboxGrant // by hash of the page's id and its cookie
+	mailboxCodes    map[string]mailboxGrant
 }
 
 // SetUICallback registers a handler for Google OIDC callbacks whose state starts with "ui.".
@@ -88,6 +98,10 @@ func NewServer(cfg Config) *Server {
 		now:              clock,
 		registerLimiter:  NewRateLimiter(10, 30, time.Minute, clock),
 		authorizeLimiter: NewRateLimiter(20, 60, time.Minute, clock),
+		mailboxAgents:    cfg.MailboxAgents,
+		newMailboxAgent:  cfg.NewMailboxAgent,
+		consents:         make(map[string]mailboxGrant),
+		mailboxCodes:     make(map[string]mailboxGrant),
 	}
 }
 
@@ -100,6 +114,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /oauth/google/callback", s.handleGoogleCallback)
 	mux.HandleFunc("POST /token", s.handleToken)
 	mux.HandleFunc("POST /revoke", s.handleRevoke)
+	s.registerMailboxRoutes(mux)
 }
 
 func (s *Server) RequireBearer(next http.Handler) http.Handler {
@@ -139,12 +154,16 @@ func (s *Server) handleProtectedResourceMetadata(w http.ResponseWriter, _ *http.
 }
 
 func (s *Server) handleAuthServerMetadata(w http.ResponseWriter, _ *http.Request) {
+	s.writeAuthServerMetadata(w, s.issuer)
+}
+
+func (s *Server) writeAuthServerMetadata(w http.ResponseWriter, issuer string) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                                s.issuer,
-		"authorization_endpoint":                s.issuer + "/authorize",
-		"token_endpoint":                        s.issuer + "/token",
-		"registration_endpoint":                 s.issuer + "/register",
-		"revocation_endpoint":                   s.issuer + "/revoke",
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/authorize",
+		"token_endpoint":                        issuer + "/token",
+		"registration_endpoint":                 issuer + "/register",
+		"revocation_endpoint":                   issuer + "/revoke",
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":      []string{"S256"},
@@ -176,12 +195,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	authMethod := req.TokenEndpointAuthMethod
-	if authMethod == "" {
-		authMethod = "none"
-	}
-	if authMethod != "none" {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "only token_endpoint_auth_method=none is supported")
+	// Gemini always asks for a client secret. RFC 7591 §3.2.1 lets the server register something else and
+	// say so in its answer: everyone is a public client here, and PKCE proves who asked.
+	switch req.TokenEndpointAuthMethod {
+	case "", "none", "client_secret_post", "client_secret_basic":
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "unsupported token_endpoint_auth_method")
 		return
 	}
 	clientName := req.ClientName
@@ -198,7 +217,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		ClientID:                clientID,
 		ClientName:              clientName,
 		RedirectURIs:            req.RedirectURIs,
-		TokenEndpointAuthMethod: authMethod,
+		TokenEndpointAuthMethod: "none",
 		CreatedAt:               now,
 	}
 	if err := s.store.CreateClient(r.Context(), c); err != nil {
@@ -214,7 +233,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) { s.authorize(w, r, false) }
+
+// authorize starts a login. onlyMailbox is the entrance under /agents, which never leads to /mcp.
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request, onlyMailbox bool) {
 	if !s.authorizeLimiter.Allow(r) {
 		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "rate limit exceeded")
 		return
@@ -241,7 +263,9 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resource := q.Get("resource")
-	if resource != "" && canonicalResource(resource) != canonicalResource(s.issuer+"/mcp") {
+	if s.isMailboxResource(resource) || onlyMailbox && resource == "" {
+		resource = s.issuer + mailboxPath
+	} else if onlyMailbox || resource != "" && canonicalResource(resource) != canonicalResource(s.issuer+"/mcp") {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "invalid resource indicator")
 		return
 	}
@@ -286,7 +310,7 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 
 	authReq, err := s.store.ConsumeAuthRequest(r.Context(), internalState, s.now())
 	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid or expired state")
+		writeNotice(w, http.StatusBadRequest, noticeLogin)
 		return
 	}
 	if q.Get("error") != "" || googleCode == "" {
@@ -306,6 +330,11 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if subtle.ConstantTimeCompare([]byte(identity.Nonce), []byte(authReq.OIDCNonce)) != 1 {
 		redirectError(w, r, authReq.RedirectURI, "access_denied", authReq.ClientState)
+		return
+	}
+
+	if s.isMailboxResource(authReq.Resource) {
+		s.askConsent(w, r, authReq)
 		return
 	}
 
@@ -329,14 +358,22 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, _ := url.Parse(authReq.RedirectURI)
+	redirectWithCode(w, r, authReq.RedirectURI, rawCode, authReq.ClientState)
+}
+
+func redirectWithCode(w http.ResponseWriter, r *http.Request, redirectURI, code, clientState string) {
+	http.Redirect(w, r, codeURL(redirectURI, code, clientState), http.StatusFound)
+}
+
+func codeURL(redirectURI, code, clientState string) string {
+	u, _ := url.Parse(redirectURI)
 	rq := u.Query()
-	rq.Set("code", rawCode)
-	if authReq.ClientState != "" {
-		rq.Set("state", authReq.ClientState)
+	rq.Set("code", code)
+	if clientState != "" {
+		rq.Set("state", clientState)
 	}
 	u.RawQuery = rq.Encode()
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	return u.String()
 }
 
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
@@ -344,10 +381,20 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
 		return
 	}
-	switch r.PostForm.Get("grant_type") {
-	case "authorization_code":
+	if id, _, ok := r.BasicAuth(); ok && r.PostForm.Get("client_id") == "" {
+		// A client that asked for client_secret_basic may name itself only here.
+		if id, err := url.QueryUnescape(id); err == nil {
+			r.PostForm.Set("client_id", id)
+		}
+	}
+	switch grant := r.PostForm.Get("grant_type"); {
+	case grant == "authorization_code" && strings.HasPrefix(r.PostForm.Get("code"), mailboxCodePrefix):
+		s.handleMailboxCodeGrant(w, r)
+	case grant == "refresh_token" && strings.HasPrefix(r.PostForm.Get("refresh_token"), mailboxRefreshPrefix):
+		s.handleMailboxRefresh(w, r)
+	case grant == "authorization_code":
 		s.handleAuthCodeGrant(w, r)
-	case "refresh_token":
+	case grant == "refresh_token":
 		s.handleRefreshTokenGrant(w, r)
 	default:
 		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "unsupported grant_type")
@@ -449,6 +496,9 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate rotated tokens")
 		return
 	}
+	if c, err := s.store.GetClient(r.Context(), clientID); err == nil && keepsRefreshToken(c.RedirectURIs) {
+		rawNewRefresh = rawRefresh
+	}
 
 	now := s.now()
 	err = s.store.RotateRefreshToken(
@@ -499,7 +549,9 @@ func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawToken := r.PostForm.Get("token")
-	if rawToken != "" {
+	if strings.HasPrefix(rawToken, mailboxAccessPrefix) || strings.HasPrefix(rawToken, mailboxRefreshPrefix) {
+		_ = s.store.DeleteMailboxConnectionByToken(r.Context(), hashToken(rawToken))
+	} else if rawToken != "" {
 		_ = s.store.RevokeToken(r.Context(), hashToken(rawToken))
 	}
 	w.WriteHeader(http.StatusOK)
@@ -559,6 +611,10 @@ func isValidRedirectURI(raw string) bool {
 }
 
 func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, errCode, clientState string) {
+	http.Redirect(w, r, errorURL(redirectURI, errCode, clientState), http.StatusFound)
+}
+
+func errorURL(redirectURI, errCode, clientState string) string {
 	u, _ := url.Parse(redirectURI)
 	q := u.Query()
 	q.Set("error", errCode)
@@ -566,7 +622,7 @@ func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, errCode,
 		q.Set("state", clientState)
 	}
 	u.RawQuery = q.Encode()
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	return u.String()
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -36,6 +36,7 @@
   button:hover { background: #30363d; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   input { font: inherit; padding: 8px 10px; min-height: 40px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  input.wide { width: 100%; max-width: 560px; box-sizing: border-box; }
   input[type=checkbox], input[type=radio] { min-height: 0; width: 18px; height: 18px; vertical-align: -3px; }
   pre, code { font-family: Menlo, Consolas, "Cascadia Mono", "DejaVu Sans Mono", ui-monospace, monospace; font-variant-numeric: slashed-zero; } /* zero has a slash or a dot */
   pre.code { font-size: 28px; letter-spacing: .1em; text-align: center; }
@@ -62,15 +63,17 @@
     .row, .axis { grid-template-columns: 1fr; } .axis > span { display: none; }
     .legend { margin-left: 0; } .ticks { font-size: 10px; }
   }
+  {{if .Mail}}{{template "mail-style"}}{{end}}
 </style>
 </head>
-<body>
+<body{{if .Mail}} class="mail"{{end}}>
 <header>
   <a href="/ui/attention"{{if eq .Active "list"}} aria-current="page"{{end}}>ベル</a>
   <a href="/ui/attention/history"{{if eq .Active "history"}} aria-current="page"{{end}}>履歴</a>
   <a href="/ui/attention/devices"{{if eq .Active "devices"}} aria-current="page"{{end}}>機器</a>
   <a href="/ui/attention/setup"{{if eq .Active "setup"}} aria-current="page"{{end}}>導入</a>
-  <a class="console" href="/ui/">MCP Gateway Console</a>
+  <a href="/ui/mailbox"{{if .Mail}} aria-current="page"{{end}}>受信箱</a>
+  <a class="console" href="/ui/"><span class="gateway">MCP Gateway </span>Console</a>
 </header>
 <main>
 {{end}}
@@ -86,28 +89,49 @@
     t.textContent = t.dataset.show === 'day' ? day
       : t.dataset.show === 'clock' || d.toDateString() === new Date().toDateString() ? clock(d) : day + ' ' + clock(d);
   });
+  // What the server sent for each live part, taken before anything here changes it.
+  const shown = new Map([...document.querySelectorAll('[data-live]')].map(p => [p.id, p.innerHTML]));
   localize(document);
   document.addEventListener('submit', e => {
     const q = e.target.dataset.confirm;
     if (q && !confirm(q)) e.preventDefault();
   });
 
-  const live = document.getElementById('live'), stale = document.getElementById('stale');
-  if (!live) return;
+  // Parts marked data-live follow the server without a reload. The rest of the page, such as a form
+  // that is being filled in, is never touched.
+  const parts = () => [...document.querySelectorAll('[data-live]')], stale = document.getElementById('stale');
+  if (!parts().length) return;
   let last = new Date(), busy = false;
+  const scroller = p => ['auto', 'scroll'].includes(getComputedStyle(p).overflowY) ? p : document.scrollingElement;
+  const held = p => {
+    const sel = getSelection();
+    return p.matches(':active') || !sel.isCollapsed && (p.contains(sel.anchorNode) || p.contains(sel.focusNode));
+  };
+  function replace(p, next) {
+    const box = scroller(p), top = box.scrollTop, focus = p.contains(document.activeElement) ? document.activeElement.id : '';
+    const open = [...p.querySelectorAll('details[id][open]')].map(d => d.id);
+    p.replaceChildren(...document.importNode(next, true).childNodes);
+    Object.assign(p.dataset, next.dataset);
+    localize(p);
+    open.forEach(id => document.getElementById(id)?.setAttribute('open', ''));
+    if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
+    box.scrollTop = top;
+  }
   async function refresh() {
-    // Never pull the page away from under a press or a text selection.
-    if (busy || document.hidden || live.matches(':active') || !getSelection().isCollapsed) return;
+    if (busy || document.hidden) return;
     busy = true;
     try {
       const res = await fetch(location.href, { redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (res.type === 'opaqueredirect') { location.reload(); return; } // signed out
       if (!res.ok) throw new Error(res.status);
       const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-      const focus = live.contains(document.activeElement) ? document.activeElement.id : '';
-      live.replaceChildren(...document.importNode(doc.getElementById('live'), true).childNodes);
-      localize(live);
-      if (focus) document.getElementById(focus)?.focus();
+      for (const p of parts()) {
+        const next = doc.getElementById(p.id), html = next?.innerHTML;
+        // Never pull the page away from under a press or a text selection.
+        if (!next || shown.get(p.id) === html || held(p)) continue;
+        replace(p, next);
+        shown.set(p.id, html);
+      }
       document.title = doc.title;
       last = new Date();
       stale.hidden = true;
@@ -147,7 +171,7 @@
 
 {{define "list"}}{{template "head" .}}{{$csrf := .CSRF}}
 <section id="stale" class="stale" role="status" hidden></section>
-<div id="live">{{with .View}}
+<div id="live" data-live>{{with .View}}
 {{if .Missing}}<section>この知らせは見つかりません。保持期間を過ぎて消えた可能性があります。</section>{{end}}
 {{with .Detail}}{{template "detail" .}}{{end}}
 <section>

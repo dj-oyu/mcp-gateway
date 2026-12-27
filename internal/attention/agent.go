@@ -80,6 +80,12 @@ func WithAgent(ctx context.Context, principal string) context.Context {
 	return context.WithValue(ctx, agentCtxKey{}, principal)
 }
 
+// AgentFromContext returns what WithAgent attached, or "".
+func AgentFromContext(ctx context.Context) string {
+	principal, _ := ctx.Value(agentCtxKey{}).(string)
+	return principal
+}
+
 // IdentifyAgent passes the authenticated OAuth client on to the notify command.
 func IdentifyAgent(clientID func(context.Context) string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +99,7 @@ func IdentifyAgent(clientID func(context.Context) string, next http.Handler) htt
 // NotifyCommand runs `/mcp/tools/notify`. The first line of the output is the receipt as JSON.
 // The error text is safe to show to the caller.
 func (s *Service) NotifyCommand(ctx context.Context, args []string, stdin string) (string, error) {
-	principal, _ := ctx.Value(agentCtxKey{}).(string)
+	principal := AgentFromContext(ctx)
 	if principal == "" {
 		return "", errors.New("notify: 呼び出し元を確認できないため使えません")
 	}

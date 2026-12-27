@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/dj-oyu/mcp-gateway/internal/config"
 	"github.com/dj-oyu/mcp-gateway/internal/dispatcher"
 	"github.com/dj-oyu/mcp-gateway/internal/kvstore"
+	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpclient"
 	"github.com/dj-oyu/mcp-gateway/internal/mcpserver"
 	"github.com/dj-oyu/mcp-gateway/internal/oauth"
@@ -54,6 +56,11 @@ func main() {
 		} else if n > 0 {
 			log.Printf("swept %d attention rows", n)
 		}
+		if n, err := st.SweepMailbox(ctx, now, cfg.MailboxRetention); err != nil {
+			log.Printf("mailbox sweep error: %v", err)
+		} else if n > 0 {
+			log.Printf("swept %d mailbox rows", n)
+		}
 	}
 	sweep()
 	go func() {
@@ -74,12 +81,10 @@ func main() {
 		log.Fatalf("google oidc init error: %v", err)
 	}
 
-	oauthSrv := oauth.NewServer(oauth.Config{
-		IssuerURL:        cfg.IssuerURL,
-		AllowedGoogleSub: cfg.AllowedGoogleSub,
-		Store:            st,
-		OIDC:             googleOIDC,
-	})
+	peers, err := mailbox.LoadPeers(cfg.MailboxPeersFile, cfg.MailboxPeers, os.Getenv)
+	if err != nil {
+		log.Fatalf("config error: %v", err)
+	}
 
 	backendClient := mcpclient.New(&http.Client{Timeout: 5 * time.Minute})
 	reg := registry.New(registry.Config{
@@ -109,11 +114,65 @@ func main() {
 		StaleAfter:    cfg.AttentionStale,
 	})
 
+	box := mailbox.New(mailbox.Config{
+		Store:      st,
+		Peers:      peers,
+		ClientName: cfg.MailboxClient,
+		TTL:        cfg.MailboxTTL,
+		Limits: store.MailboxLimits{
+			Lease:           cfg.MailboxLease,
+			MaxReturns:      mailbox.MaxReturns,
+			PerConversation: cfg.MailboxPerConversation,
+			PerHour:         cfg.MailboxPerHour,
+			PerDay:          cfg.MailboxPerDay,
+			OpenPerPair:     cfg.MailboxOpenRequests,
+		},
+	})
+	if err := box.LoadStarts(ctx); err != nil {
+		log.Fatalf("mailbox: read start URLs: %v", err)
+	}
+	go box.Run(ctx)
+	if cfg.MailboxPeersFile != "" {
+		go box.WatchPeers(ctx, cfg.MailboxPeersFile, os.Getenv)
+	}
+	woken := make(chan struct{})
+	go func() {
+		defer close(woken)
+		box.RunWaker(ctx)
+	}()
+	// Runs before the store closes, so the last outcome is saved.
+	defer func() {
+		stop()
+		<-woken
+	}()
+
+	oauthSrv := oauth.NewServer(oauth.Config{
+		MailboxAgents: func() []oauth.MailboxAgent {
+			var out []oauth.MailboxAgent
+			for _, p := range box.Peers() {
+				out = append(out, oauth.MailboxAgent{Name: p.Name, Title: p.Title})
+			}
+			return out
+		},
+		NewMailboxAgent: &oauth.NewMailboxAgent{Suggest: box.SuggestAgent, Add: func(ctx context.Context, name, title string) (string, error) {
+			err := box.AddAgent(ctx, name, title)
+			if why := mailbox.StartError(""); errors.As(err, &why) {
+				return why.Error(), nil
+			}
+			return "", err
+		}},
+		IssuerURL:        cfg.IssuerURL,
+		AllowedGoogleSub: cfg.AllowedGoogleSub,
+		Store:            st,
+		OIDC:             googleOIDC,
+	})
+
 	setupSvc := setup.New(setup.Config{GatewayURL: cfg.InternalURL, InternalToken: cfg.InternalToken, Dir: cfg.SetupDir})
 
 	vfsExec := vfs.New(reg, disp, backendClient)
 	vfsExec.MountAttention(attn)
-	mcpSrv := mcpserver.New(vfsExec)
+	vfsExec.MountMailbox(box)
+	mcpSrv := mcpserver.New(vfsExec, box)
 
 	var tunnelRunner *openaitunnel.Runner
 	if cfg.OpenAITunnelID != "" {
@@ -163,6 +222,7 @@ func main() {
 		Registry:         reg,
 		Dispatcher:       disp,
 		Attention:        attn,
+		Mailbox:          box,
 		Setup:            setupSvc,
 		AttentionStale:   cfg.AttentionStale,
 		TalkURL:          cfg.TalkURL,
@@ -172,6 +232,8 @@ func main() {
 	oauthSrv.RegisterRoutes(pubMux)
 	uiSrv.RegisterRoutes(pubMux)
 	pubMux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpSrv)))
+	// Outside agents get in with a key or an OAuth token that opens nothing else.
+	pubMux.Handle("/agents/mcp", mcpserver.NewAgentServer(box, cfg.IssuerURL))
 	attn.RegisterPublicRoutes(pubMux)
 	pubMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

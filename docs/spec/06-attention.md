@@ -36,7 +36,7 @@ gateway に同居するため、既存と同じものだけを使う。**新し�
 | :--- | :--- | :--- |
 | サーバー | Go、標準 `net/http`。`mcp-gateway` と同一バイナリ | `cmd/mcp-gateway`, `internal/*` |
 | 永続化 | `modernc.org/sqlite`（Pure Go、WAL、単一接続） | `internal/store` |
-| 画面 | `html/template` と素の JavaScript。フレームワーク・ビルド工程なし | `internal/webui` |
+| 画面 | `html/template` と素の JavaScript。フレームワーク・ビルド工程なし（受信箱の画面だけは別。[08](./08-agent-mailbox.md) §5.6） | `internal/webui` |
 | ホスト側 | Rust `mcp-node-agent`。`serde` / `serde_json` のみ、`tokio` なし | `agent/` |
 | 形式仕様 | Quint | `spec/quint/` |
 | 開発手順 | 不変条件 → Red → Green → Refactor | [00-overview.md](./00-overview.md) §7 |
@@ -377,7 +377,7 @@ ntfy.sh への送信は、ntfy.sh 側の上限（§7.2）より低く抑える�
 実装の決まり:
 
 - HTML はサーバーで組み立てる。受け取った文は `html/template` でエスケープし、Markdown も `ref` もリンクにせず文字のまま出す。加えて `Content-Security-Policy` でノンスのないスクリプトとスタイルを禁じる。
-- 状態を変える操作は `POST` とし、CSRF トークン（フォームの `csrf_token` か `X-CSRF-Token`）を必須とする。JavaScript がなくても操作できる。
+- 状態を変える操作は `POST` とし、CSRF トークン（フォームの `csrf_token` か `X-CSRF-Token`）を必須とする。JavaScript がなくても操作できる（受信箱の画面を除く）。
 - 開いている画面は 10 秒ごとに取り直す。失敗したら最終更新時刻を目立たせ、古い表示を現状と見誤らせない。
 - 未ログインで開いた場合は、ログイン後に **元の URL へ戻す**。通知をタップした人を別の画面に着地させないためである。
 

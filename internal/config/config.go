@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
+var agentNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var ntfyTopicRe = regexp.MustCompile(`^[-_A-Za-z0-9]{1,64}$`)
 var internalURLRe = regexp.MustCompile(`^https?://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?$`)
 var talkURLRe = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
@@ -40,6 +42,18 @@ type Config struct {
 	NtfyTopicUrgent     string
 	NtfyTopicNormal     string
 	NtfyToken           string
+
+	// Letters between agents, see docs/spec/08-agent-mailbox.md §6.
+	MailboxPeers           []string
+	MailboxPeersFile       string // replaces MailboxPeers, see mailbox.LoadPeers
+	MailboxClient          string
+	MailboxLease           time.Duration
+	MailboxTTL             time.Duration
+	MailboxRetention       time.Duration
+	MailboxPerConversation int
+	MailboxPerHour         int
+	MailboxPerDay          int
+	MailboxOpenRequests    int
 }
 
 func LoadFromEnv() (Config, error) {
@@ -66,6 +80,16 @@ func LoadFromEnv() (Config, error) {
 		NtfyTopicUrgent:     strings.TrimSpace(os.Getenv("GW_NTFY_TOPIC_URGENT")),
 		NtfyTopicNormal:     strings.TrimSpace(os.Getenv("GW_NTFY_TOPIC_NORMAL")),
 		NtfyToken:           strings.TrimSpace(os.Getenv("GW_NTFY_TOKEN")),
+
+		MailboxClient:          strings.TrimSpace(envOrDefault("GW_MAILBOX_CLIENT", "claude")),
+		MailboxPeersFile:       strings.TrimSpace(os.Getenv("GW_MAILBOX_PEERS_FILE")),
+		MailboxLease:           time.Duration(envIntOrDefault("GW_MAILBOX_LEASE_SEC", 900)) * time.Second,
+		MailboxTTL:             time.Duration(envIntOrDefault("GW_MAILBOX_TTL_HOURS", 24)) * time.Hour,
+		MailboxRetention:       time.Duration(envIntOrDefault("GW_MAILBOX_RETENTION_DAYS", 30)) * 24 * time.Hour,
+		MailboxPerConversation: envIntOrDefault("GW_MAILBOX_PER_CONVERSATION", 6),
+		MailboxPerHour:         envIntOrDefault("GW_MAILBOX_PER_HOUR", 30),
+		MailboxPerDay:          envIntOrDefault("GW_MAILBOX_PER_DAY", 100),
+		MailboxOpenRequests:    envIntOrDefault("GW_MAILBOX_OPEN_REQUESTS", 5),
 	}
 
 	var missing []string
@@ -91,6 +115,9 @@ func LoadFromEnv() (Config, error) {
 		return Config{}, err
 	}
 	var err error
+	if cfg.MailboxPeers, err = mailboxPeers(envOrDefault("GW_MAILBOX_PEERS", "muse")); err != nil {
+		return Config{}, err
+	}
 	if cfg.InternalURL, err = internalURL(os.Getenv("GW_INTERNAL_URL"), cfg.InternalAddr); err != nil {
 		return Config{}, err
 	}
@@ -99,6 +126,35 @@ func LoadFromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("GW_TALK_URL must look like https://gateway.example.ts.net:8444")
 	}
 	return cfg, nil
+}
+
+// humanWords are words for the user, who writes on the board in person, or for the gateway itself.
+var humanWords = []string{"human", "user", "owner", "admin", "administrator", "moderator", "operator", "kanrinin", "gateway", "system"}
+
+// HumanWord reports whether a word of a name could make others take its bearer for the user.
+func HumanWord(word string) bool { return slices.Contains(humanWords, strings.ToLower(word)) }
+
+// ValidAgentName reports whether an agent besides Claude may have this name. None may look like the
+// user: the others read the name and may trust it.
+func ValidAgentName(name string) bool {
+	return agentNameRe.MatchString(name) && name != "claude" &&
+		!slices.ContainsFunc(strings.Split(name, "-"), HumanWord)
+}
+
+// mailboxPeers reads the names of the agents that may exchange letters with Claude.
+func mailboxPeers(list string) ([]string, error) {
+	var peers []string
+	for name := range strings.SplitSeq(list, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if !ValidAgentName(name) || slices.Contains(peers, name) {
+			return nil, fmt.Errorf("GW_MAILBOX_PEERS must be different names such as muse,other-agent (lowercase letters, digits and -; not claude, and no word for the user such as human or admin)")
+		}
+		peers = append(peers, name)
+	}
+	return peers, nil
 }
 
 // internalURL is the given address, or the one that follows from the listener. It is empty when the

@@ -5,20 +5,30 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 
+	"github.com/dj-oyu/mcp-gateway/internal/attention"
+	"github.com/dj-oyu/mcp-gateway/internal/mailbox"
 	"github.com/dj-oyu/mcp-gateway/internal/vfs"
 )
 
 type Server struct {
 	vfs      *vfs.Executor
+	box      *mailbox.Service
 	mu       sync.RWMutex
 	sessions map[string]struct{}
 }
 
-func New(exec *vfs.Executor) *Server {
+// boardHint follows vfs.Instructions where the board's tools are there too.
+const boardHint = " `board` is what the user's AI agents share: look there for what is known already, and use `board_write` to leave what others, or you in a later run, will need."
+
+// New makes the server of /mcp. Without box there is no board.
+func New(exec *vfs.Executor, box *mailbox.Service) *Server {
 	return &Server{
 		vfs:      exec,
+		box:      box,
 		sessions: make(map[string]struct{}),
 	}
 }
@@ -33,6 +43,7 @@ type rpcRequest struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 type rpcResponse struct {
@@ -40,6 +51,13 @@ type rpcResponse struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Result  any             `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// boardClient returns the OAuth client of the caller, if it may use the board. It needs no name
+// there: nobody has to register it first.
+func (s *Server) boardClient(r *http.Request) (string, bool) {
+	client, ok := strings.CutPrefix(attention.AgentFromContext(r.Context()), "oauth:")
+	return client, ok && client != "" && s.box != nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -78,9 +96,14 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sessionID := r.Header.Get("Mcp-Session-Id")
+	client, hasBoard := s.boardClient(r)
 
 	switch req.Method {
 	case "initialize":
+		instructions := vfs.Instructions
+		if hasBoard {
+			instructions += boardHint
+		}
 		newSID := newSessionID()
 		s.mu.Lock()
 		s.sessions[newSID] = struct{}{}
@@ -98,7 +121,7 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 					"name":    "mcp-gateway",
 					"version": "0.1.0",
 				},
-				"instructions": vfs.Instructions,
+				"instructions": instructions,
 			},
 		})
 	case "ping":
@@ -108,49 +131,71 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 			Result:  map[string]any{},
 		})
 	case "tools/list":
+		tools := []any{map[string]any{
+			"name":        "mcp_exec",
+			"description": vfs.ToolDescription,
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"command": map[string]any{
+						"type":        "string",
+						"description": "Command line to execute in /mcp space (e.g. 'ls /mcp/tools', 'grep -i flash /mcp/tools', '/mcp/tools/build --help')",
+					},
+					"stdin": map[string]any{
+						"type":        "string",
+						"description": "Optional standard input passed to the first command in the pipeline",
+					},
+				},
+				"required": []string{"command"},
+			},
+		}}
+		if hasBoard {
+			for _, tool := range mailbox.BoardTools {
+				tools = append(tools, tool)
+			}
+		}
 		writeRPC(w, http.StatusOK, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result: map[string]any{
-				"tools": []map[string]any{
-					{
-						"name":        "mcp_exec",
-						"description": vfs.ToolDescription,
-						"inputSchema": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"command": map[string]any{
-									"type":        "string",
-									"description": "Command line to execute in /mcp space (e.g. 'ls /mcp/tools', 'grep -i flash /mcp/tools', '/mcp/tools/build --help')",
-								},
-								"stdin": map[string]any{
-									"type":        "string",
-									"description": "Optional standard input passed to the first command in the pipeline",
-								},
-							},
-							"required": []string{"command"},
-						},
-					},
-				},
-			},
+			Result:  map[string]any{"tools": tools},
 		})
 	case "tools/call":
 		var params struct {
-			Name      string `json:"name"`
-			Arguments struct {
-				Command string `json:"command"`
-				Stdin   string `json:"stdin"`
-			} `json:"arguments"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
 		}
-		if err := json.Unmarshal(req.Params, &params); err != nil || params.Name != "mcp_exec" {
+		err := json.Unmarshal(req.Params, &params)
+		if err == nil && hasBoard && slices.ContainsFunc(mailbox.BoardTools, func(t mailbox.Tool) bool { return t.Name == params.Name }) {
+			text, err := s.box.CallBoard(r.Context(), client, params.Name, params.Arguments)
+			if err != nil {
+				text = err.Error()
+			}
 			writeRPC(w, http.StatusOK, rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
-				Error:   &rpcError{Code: -32602, Message: "only tool 'mcp_exec' is exposed"},
+				Result: map[string]any{
+					"content": []map[string]any{{"type": "text", "text": text}},
+					"isError": err != nil,
+				},
 			})
 			return
 		}
-		execRes := s.vfs.Exec(r.Context(), sessionID, params.Arguments.Command, params.Arguments.Stdin)
+		var args struct {
+			Command string `json:"command"`
+			Stdin   string `json:"stdin"`
+		}
+		if err == nil && len(params.Arguments) > 0 {
+			err = json.Unmarshal(params.Arguments, &args)
+		}
+		if err != nil || params.Name != "mcp_exec" {
+			writeRPC(w, http.StatusOK, rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "no such tool, or its arguments are not valid"},
+			})
+			return
+		}
+		execRes := s.vfs.Exec(r.Context(), sessionID, args.Command, args.Stdin)
 		isErr := execRes.ExitCode != 0
 		var content any
 		if !isErr && len(execRes.Content) > 0 {
