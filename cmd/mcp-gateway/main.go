@@ -154,6 +154,13 @@ func main() {
 			}
 			return out
 		},
+		NewMailboxAgent: &oauth.NewMailboxAgent{Suggest: box.SuggestAgent, Add: func(ctx context.Context, name, title string) (string, error) {
+			err := box.AddAgent(ctx, name, title)
+			if why := mailbox.StartError(""); errors.As(err, &why) {
+				return why.Error(), nil
+			}
+			return "", err
+		}},
 		IssuerURL:        cfg.IssuerURL,
 		AllowedGoogleSub: cfg.AllowedGoogleSub,
 		Store:            st,

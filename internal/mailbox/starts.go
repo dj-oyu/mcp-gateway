@@ -23,10 +23,9 @@ type Start struct {
 	Agent string
 	Host  string
 	SetAt time.Time
-	Added bool // the agent is registered only through this entry
 }
 
-// LoadStarts adds what was entered in the Web UI to the peers of the configuration.
+// LoadStarts adds the agents and start URLs that the human entered to the peers of the configuration.
 func (s *Service) LoadStarts(ctx context.Context) error {
 	s.starting.Lock()
 	defer s.starting.Unlock()
@@ -34,24 +33,37 @@ func (s *Service) LoadStarts(ctx context.Context) error {
 }
 
 func (s *Service) loadStarts(ctx context.Context) error {
-	starts, err := s.store.ListMailboxStarts(ctx)
-	if err == nil {
-		s.setStarts(starts)
+	added, err := s.store.ListMailboxPeers(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	starts, err := s.store.ListMailboxStarts(ctx)
+	if err != nil {
+		return err
+	}
+	s.setPeers(added, starts)
+	return nil
 }
 
-func (s *Service) setStarts(starts []store.MailboxStart) {
+func (s *Service) setPeers(added []store.MailboxPeer, starts []store.MailboxStart) {
 	s.rosterMu.Lock()
 	defer s.rosterMu.Unlock()
 	peers := slices.Clone(s.fixed)
+	find := func(name string) int { return slices.IndexFunc(peers, func(p Peer) bool { return p.Name == name }) }
+	add := func(name, title string) int {
+		peers = append(peers, Peer{Name: name, Title: title, Delivery: DeliveryEvents, WakeEvery: defaultWakeEvery, WakePerDay: defaultWakePerDay})
+		return len(peers) - 1
+	}
+	for _, m := range added {
+		if find(m.Agent) < 0 { // the configuration wins
+			add(m.Agent, m.Title)
+		}
+	}
 	for _, m := range starts {
-		i := slices.IndexFunc(peers, func(p Peer) bool { return p.Name == m.Agent })
-		switch {
-		case i < 0:
-			peers = append(peers, Peer{Name: m.Agent, WakeEvery: defaultWakeEvery, WakePerDay: defaultWakePerDay})
-			i = len(peers) - 1
-		case peers[i].Delivery == DeliveryEvents:
+		i := find(m.Agent)
+		if i < 0 {
+			i = add(m.Agent, "")
+		} else if i < len(s.fixed) && peers[i].Delivery == DeliveryEvents {
 			continue // the configuration changed after the entry was made
 		}
 		peers[i].Delivery, peers[i].WakeURL, peers[i].WakeKey = DeliveryPost, m.URL, m.Token
@@ -64,14 +76,16 @@ func (s *Service) setStarts(starts []store.MailboxStart) {
 func (s *Service) SetPeers(ctx context.Context, peers []Peer) error {
 	s.starting.Lock()
 	defer s.starting.Unlock()
-	starts, err := s.store.ListMailboxStarts(ctx)
-	if err != nil {
-		return err
-	}
 	s.rosterMu.Lock()
+	before := s.fixed
 	s.fixed = peers
 	s.rosterMu.Unlock()
-	s.setStarts(starts)
+	if err := s.loadStarts(ctx); err != nil {
+		s.rosterMu.Lock()
+		s.fixed = before
+		s.rosterMu.Unlock()
+		return err
+	}
 	s.kick()
 	return nil
 }
@@ -94,7 +108,7 @@ func (s *Service) SetStart(ctx context.Context, agent, rawURL, token string) err
 		token = strings.TrimSpace(token[7:]) // copied together with the word in front of it
 	}
 	if !config.ValidAgentName(agent) {
-		return StartError("名前は英小文字で始まる 32 文字以内の英小文字、数字、- にしてください。claude と、admin や human のように利用者と紛れる名前は使えません")
+		return errAgentName
 	}
 	if _, e := callback(rawURL); e != nil {
 		return StartError("Webhook の URL は https:// で始まるものを、そのまま貼ってください")
@@ -124,13 +138,15 @@ func (s *Service) SetStart(ctx context.Context, agent, rawURL, token string) err
 	return nil
 }
 
-// RemoveStart forgets a start URL and its token. An agent that was added with it goes too, together
-// with its key and its connections; its letters stay.
+// RemoveStart forgets a start URL and its token. The agent stays.
 func (s *Service) RemoveStart(ctx context.Context, agent string) error {
-	_, fixed := s.fixedPeer(agent)
 	s.starting.Lock()
 	defer s.starting.Unlock()
-	if err := s.store.DeleteMailboxStart(ctx, agent, !fixed); err != nil {
+	var stays *store.MailboxPeer
+	if s.Added(agent) {
+		stays = &store.MailboxPeer{Agent: agent, AddedAt: s.now()}
+	}
+	if err := s.store.DeleteMailboxStart(ctx, agent, stays); err != nil {
 		return err
 	}
 	return s.loadStarts(ctx)
@@ -144,8 +160,7 @@ func (s *Service) Starts(ctx context.Context) ([]Start, error) {
 	}
 	out := make([]Start, len(starts))
 	for i, m := range starts {
-		_, fixed := s.fixedPeer(m.Agent)
-		out[i] = Start{Agent: m.Agent, Host: CallbackHost(m.URL), SetAt: m.SetAt, Added: !fixed}
+		out[i] = Start{Agent: m.Agent, Host: CallbackHost(m.URL), SetAt: m.SetAt}
 	}
 	return out, nil
 }

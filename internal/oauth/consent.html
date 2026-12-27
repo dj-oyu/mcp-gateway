@@ -16,10 +16,17 @@
 <p>自分で接続を始めていないときは、断ってください。</p>
 <form method="post" action="/oauth/consent">
 <input type="hidden" name="id" value="{{.ID}}">
-<fieldset>
+{{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>
+{{end}}<fieldset>
 <legend>どのエージェントとしてつなぎますか</legend>
 {{range .Agents}}<label><input type="radio" name="agent" value="{{.Name}}" required> {{if .Title}}{{.Title}}（{{.Name}}）{{else}}{{.Name}}{{end}}</label>
+{{end}}{{if .New}}<div class="new"><label><input type="radio" name="agent" value="{{.New}}" required{{if .Problem}} checked{{end}}> 新しい相手としてつなぐ</label>
+<div class="names">
+<label>名前（英小文字、数字、-。後から変えられません）<input name="new_name" value="{{.Name}}" maxlength="32" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+<label>表示名（なくても可）<input name="new_title" value="{{.Title}}" maxlength="60" autocomplete="off"></label>
+</div></div>
 {{end}}</fieldset>
+<p>登録済みの相手を選ぶと、このアプリがその相手宛ての手紙を読み、その名前で書きます。初めてつなぐアプリでは「新しい相手」を選んでください。</p>
 <button name="answer" value="allow">許可する</button>
 <button name="answer" value="deny" formnovalidate>断る</button>
 </form>
@@ -31,6 +38,11 @@ body { font: 16px/1.7 system-ui, sans-serif; max-width: 34rem; margin: 0 auto; p
 h1 { font-size: 1.3rem; }
 fieldset { border: 1px solid GrayText; border-radius: 8px; margin: 1rem 0; }
 label { display: block; padding: .5rem 0; }
+.names { padding: 0 0 .5rem 1.7rem; }
+.names label { padding: .25rem 0; }
+.names input { display: block; box-sizing: border-box; width: 100%; font: inherit; padding: .4rem .6rem; border: 1px solid GrayText; border-radius: 6px; }
+@supports selector(:has(a)) { .new:not(:has(input[type=radio]:checked)) .names { display: none; } }
+.problem { border-left: 4px solid; padding-left: .8rem; color: light-dark(#a3171f, #ff9a94); }
 button { font: inherit; padding: .6rem 1.2rem; margin: .5rem .5rem 0 0; border-radius: 8px; border: 1px solid GrayText; }
 a.go { display: inline-block; padding: .6rem 1.2rem; border-radius: 8px; border: 1px solid GrayText; }
 .host { overflow-wrap: anywhere; font-weight: bold; }

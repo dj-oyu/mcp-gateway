@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"errors"
@@ -33,6 +34,13 @@ const (
 
 // MailboxAgent is an agent that a connection may act as.
 type MailboxAgent struct{ Name, Title string }
+
+// NewMailboxAgent adds an agent that the human names on the consent page. An app cannot do it: what
+// it calls itself is only the suggestion in the form.
+type NewMailboxAgent struct {
+	Suggest func(client string) (name, title string)
+	Add     func(ctx context.Context, name, title string) (problem string, err error) // problem is for the human
+}
 
 // mailboxGrant waits for the human's answer, and then for the client to fetch its tokens. It lives
 // in RAM: after a restart the client asks again.
@@ -193,12 +201,42 @@ func (s *Server) askConsent(w http.ResponseWriter, r *http.Request, req store.Au
 		cookie.Secure, cookie.SameSite = true, http.SameSiteNoneMode
 	}
 	http.SetCookie(w, cookie)
-	back, _ := url.Parse(req.RedirectURI)
+	q := consentQuestion{ID: id, Client: client.ClientName, Host: hostOf(req.RedirectURI)}
+	if s.newMailboxAgent != nil {
+		q.Name, q.Title = s.newMailboxAgent.Suggest(client.ClientName)
+	}
+	s.writeConsent(w, http.StatusOK, q)
+}
+
+// newAgent is the choice on the consent page that adds an agent. No agent can have this name.
+const newAgent = ":new"
+
+// consentQuestion is what the page shows. After a name that cannot be used, it comes again with the
+// reason and with what the human entered.
+type consentQuestion struct {
+	ID, Client, Host string
+	Name, Title      string // of the new agent
+	Problem          string
+}
+
+func (s *Server) writeConsent(w http.ResponseWriter, status int, q consentQuestion) {
 	nonce := rand.Text()
 	setPageHeaders(w, nonce, "'self'")
-	_ = consentTmpl.Execute(w, map[string]any{
-		"Nonce": nonce, "ID": id, "Client": client.ClientName, "Host": back.Host, "Agents": s.mailboxAgents(),
-	})
+	w.WriteHeader(status)
+	_ = consentTmpl.Execute(w, struct {
+		consentQuestion
+		Nonce  string
+		Agents []MailboxAgent
+		New    string
+	}{q, nonce, s.mailboxAgents(), map[bool]string{true: newAgent}[s.newMailboxAgent != nil]})
+}
+
+func hostOf(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	return u.Host
 }
 
 func consentCookieName(id string) string { return consentCookie + hashToken(id)[:16] }
@@ -213,7 +251,25 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		writeNotice(w, http.StatusForbidden, noticeNoCookie)
 		return
 	}
-	g, used, ok := s.answerConsent(hashToken(id+cookie.Value), r.PostFormValue("answer") == "allow", r.PostFormValue("agent"))
+	key, allow, agent := hashToken(id+cookie.Value), r.PostFormValue("answer") == "allow", r.PostFormValue("agent")
+	if allow && agent == newAgent && s.newMailboxAgent != nil {
+		s.adding.Lock()
+		defer s.adding.Unlock()
+		if g, open := s.openConsent(key); open {
+			agent = strings.TrimSpace(r.PostFormValue("new_name"))
+			title := strings.TrimSpace(r.PostFormValue("new_title"))
+			problem, err := s.newMailboxAgent.Add(r.Context(), agent, title)
+			if err != nil {
+				log.Printf("mailbox consent: add agent: %v", err)
+				problem = "登録できませんでした。もう一度押してください"
+			}
+			if problem != "" {
+				s.writeConsent(w, http.StatusOK, consentQuestion{ID: id, Client: g.clientName, Host: hostOf(g.req.RedirectURI), Name: agent, Title: title, Problem: problem})
+				return
+			}
+		}
+	}
+	g, used, ok := s.answerConsent(key, allow, agent)
 	switch {
 	case !ok:
 		writeNotice(w, http.StatusForbidden, noticeExpired)
@@ -224,11 +280,18 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		if g.code == "" {
 			n.Title, n.Text = "つなぎませんでした", "アプリに戻ります。画面が変わらないときは下を押してください。"
 		}
-		u, _ := url.Parse(g.back)
-		n.Host = u.Host
-		log.Printf("mailbox consent: answered (allowed=%t agent=%q back=%q)", g.code != "", g.agent, u.Host)
+		n.Host = hostOf(g.back)
+		log.Printf("mailbox consent: answered (allowed=%t agent=%q back=%q)", g.code != "", g.agent, n.Host)
 		writeNotice(w, http.StatusOK, n)
 	}
+}
+
+// openConsent returns a question that waits for its answer.
+func (s *Server) openConsent(key string) (mailboxGrant, bool) {
+	s.mailboxMu.Lock()
+	defer s.mailboxMu.Unlock()
+	g, ok := s.consents[key]
+	return g, ok && g.back == "" && s.now().Before(g.expires)
 }
 
 // answerConsent settles a question. The first answer stands: a second press of the button leads to

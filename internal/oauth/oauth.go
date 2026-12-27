@@ -42,7 +42,8 @@ type Config struct {
 	AllowedGoogleSub string
 	Store            *store.Store
 	OIDC             OIDCProvider
-	MailboxAgents    func() []MailboxAgent // whom a connection to /agents/mcp may act as; none: not offered
+	MailboxAgents    func() []MailboxAgent // whom a connection to /agents/mcp may act as; nil: no mailbox
+	NewMailboxAgent  *NewMailboxAgent      // lets the human add one on the consent page; nil: not offered
 	Clock            func() time.Time
 }
 
@@ -56,10 +57,12 @@ type Server struct {
 	registerLimiter  *RateLimiter
 	authorizeLimiter *RateLimiter
 
-	mailboxAgents func() []MailboxAgent
-	mailboxMu     sync.Mutex
-	consents      map[string]mailboxGrant // by hash of the page's id and its cookie
-	mailboxCodes  map[string]mailboxGrant
+	mailboxAgents   func() []MailboxAgent
+	newMailboxAgent *NewMailboxAgent
+	adding          sync.Mutex // one answer with a new agent at a time
+	mailboxMu       sync.Mutex
+	consents        map[string]mailboxGrant // by hash of the page's id and its cookie
+	mailboxCodes    map[string]mailboxGrant
 }
 
 // SetUICallback registers a handler for Google OIDC callbacks whose state starts with "ui.".
@@ -96,6 +99,7 @@ func NewServer(cfg Config) *Server {
 		registerLimiter:  NewRateLimiter(10, 30, time.Minute, clock),
 		authorizeLimiter: NewRateLimiter(20, 60, time.Minute, clock),
 		mailboxAgents:    cfg.MailboxAgents,
+		newMailboxAgent:  cfg.NewMailboxAgent,
 		consents:         make(map[string]mailboxGrant),
 		mailboxCodes:     make(map[string]mailboxGrant),
 	}

@@ -100,7 +100,7 @@ func New(cfg Config) *Service {
 		out:      out,
 		kicked:   make(chan struct{}, 1),
 	}
-	s.setStarts(nil)
+	s.setPeers(nil, nil)
 	return s
 }
 

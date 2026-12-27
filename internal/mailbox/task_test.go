@@ -123,7 +123,7 @@ func TestAgentsComeAndGoWhileRunning(t *testing.T) {
 	put(`{"peers":[{"name":"muse"},{"name":"dots"}]}`)
 	f.sees("dots", "claude", "muse", "grok-bot")
 	f.refused("dots", "send", `{"to":"pi","subject":"s","body":"b"}`, "送れません")
-	if err := f.box.RemoveStart(ctx, "grok-bot"); err != nil {
+	if err := f.box.RemoveAgent(ctx, "grok-bot"); err != nil {
 		t.Fatal(err)
 	}
 	f.sees("dots", "claude", "muse")

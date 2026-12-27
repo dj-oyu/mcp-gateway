@@ -100,7 +100,7 @@ func TestMailboxUI_EveryRouteNeedsTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys, _ := box.Keys(context.Background())
-	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/hosts/allow", "/ui/mailbox/hosts/remove", "/ui/mailbox/starts", "/ui/mailbox/starts/remove", "/ui/mailbox/letters/" + id + "/cancel",
+	for _, path := range []string{"/ui/mailbox/keys", "/ui/mailbox/keys/" + keys[0].KeyID + "/revoke", "/ui/mailbox/stop", "/ui/mailbox/resume", "/ui/mailbox/hosts/allow", "/ui/mailbox/hosts/remove", "/ui/mailbox/agents/add", "/ui/mailbox/agents/title", "/ui/mailbox/agents/remove", "/ui/mailbox/starts", "/ui/mailbox/starts/remove", "/ui/mailbox/letters/" + id + "/cancel",
 		"/ui/mailbox/board/" + post + "/delete", "/ui/mailbox/board/" + post + "/correction", "/ui/mailbox/board/" + post + "/correction/delete", "/ui/mailbox/announcements", "/ui/mailbox/announcements/" + pinned[0].ID + "/delete"} {
 		form := url.Values{"csrf_token": {testCSRF}, "agent": {"muse"}, "body": {"x"}, "version": {"1"}}
 		if rec := f.do("POST", path, form, false); rec.Code != http.StatusUnauthorized {
@@ -343,7 +343,7 @@ func TestMailboxUI_StartURL(t *testing.T) {
 	if p := delivery("grok-bot"); p.Delivery != mailbox.DeliveryPost || p.WakeURL != address || p.WakeKey != token || p.WakePerDay == 0 {
 		t.Fatal("the agent is not registered as entered")
 	}
-	if a := agentsOf(t, f).Agents[2]; a.Name != "grok-bot" || a.Start == nil || a.Start.Host != "hooks.example.com" || !a.Start.Added {
+	if a := agentsOf(t, f).Agents[2]; a.Name != "grok-bot" || a.Start == nil || a.Start.Host != "hooks.example.com" || !a.Added {
 		t.Fatalf("%+v", a)
 	}
 	if strings.Contains(f.get("/ui/mailbox/agents"), "PRIVATE") {
@@ -363,7 +363,7 @@ func TestMailboxUI_StartURL(t *testing.T) {
 		t.Fatalf("after the change: %v", err)
 	}
 
-	// Removing it ends the agent and its access. An agent of the configuration only loses the URL.
+	// Removing it takes only the URL. The agent goes with its own button, and with it its access.
 	if _, err := box.IssueKey(ctx, "muse"); err != nil {
 		t.Fatal(err)
 	}
@@ -373,12 +373,41 @@ func TestMailboxUI_StartURL(t *testing.T) {
 			t.Fatal(rec.Code)
 		}
 	}
-	keys, _ := box.Keys(ctx)
-	if len(box.Peers()) != 1 || delivery("muse").WakeKey != "" || len(keys) != 1 || keys[0].Agent != "muse" {
+	if keys, _ := box.Keys(ctx); len(box.Peers()) != 2 || delivery("muse").WakeKey != "" || delivery("grok-bot").WakeKey != "" || len(keys) != 2 {
 		t.Fatalf("after the removal: %d agents, %d keys", len(box.Peers()), len(keys))
 	}
 	if rec := f.post("/ui/mailbox/starts/remove", url.Values{"agent": {"grok-bot"}}); rec.Code != http.StatusNotFound {
 		t.Fatal(rec.Code)
+	}
+}
+
+func TestMailboxUI_AddsAgents(t *testing.T) {
+	f, box := newMailboxUI(t)
+	form := func(agent, title string) url.Values { return url.Values{"agent": {agent}, "title": {title}} }
+	for _, bad := range []url.Values{form("muse", ""), form("claude", ""), form("Bad Name", ""), form("ok", "a\nb")} {
+		if rec := f.post("/ui/mailbox/agents/add", bad); rec.Code != http.StatusBadRequest || !strings.HasPrefix(rec.Body.String(), `{"error":"`) {
+			t.Fatalf("%v = %d\n%s", bad, rec.Code, rec.Body)
+		}
+	}
+	for _, step := range []struct {
+		path, agent, title string
+		code               int
+	}{
+		{"add", "antigravity", "Google", http.StatusNoContent},
+		{"title", "antigravity", "Google Antigravity", http.StatusNoContent},
+		{"title", "muse", "x", http.StatusNotFound}, // it is in the configuration
+		{"remove", "muse", "", http.StatusNotFound},
+	} {
+		if rec := f.post("/ui/mailbox/agents/"+step.path, form(step.agent, step.title)); rec.Code != step.code {
+			t.Fatalf("%+v = %d\n%s", step, rec.Code, rec.Body)
+		}
+	}
+	v := agentsOf(t, f).Agents
+	if len(v) != 3 || v[2].Name != "antigravity" || v[2].Title != "Google Antigravity" || !v[2].Added || v[2].Dot != "off" || v[0].Added || v[1].Added {
+		t.Fatalf("%+v", v)
+	}
+	if rec := f.post("/ui/mailbox/agents/remove", form("antigravity", "")); rec.Code != http.StatusNoContent || len(box.Peers()) != 1 {
+		t.Fatal(rec.Code, box.Peers())
 	}
 }
 

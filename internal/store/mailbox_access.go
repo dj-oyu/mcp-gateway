@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS mbx_starts (
     token TEXT NOT NULL,
     set_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS mbx_peers (
+    agent TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    added_at INTEGER NOT NULL
+);
 `
 
 // MailboxConnection is the permission of one OAuth client to act as one agent at the mailbox.
@@ -588,31 +594,108 @@ func (s *Store) ListMailboxStarts(ctx context.Context) ([]MailboxStart, error) {
 	return out, rows.Err()
 }
 
-// DeleteMailboxStart forgets the start URL of an agent. With access it also ends the key and the
-// connections of the agent, so that they do not come back with a later agent of the same name.
-func (s *Store) DeleteMailboxStart(ctx context.Context, agent string, access bool) error {
+// DeleteMailboxStart forgets the start URL of an agent. A given peer stays registered without it.
+func (s *Store) DeleteMailboxStart(ctx context.Context, agent string, stays *MailboxPeer) error {
+	return s.mailboxTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM mbx_starts WHERE agent = ?`, agent)
+		if err == nil {
+			err = requireRow(res, ErrNotFound)
+		}
+		if err == nil && stays != nil {
+			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO mbx_peers (agent, title, added_at) VALUES (?, ?, ?)`, stays.Agent, stays.Title, stays.AddedAt.Unix())
+		}
+		return err
+	})
+}
+
+// MailboxPeer is an agent that the human added on a page of the gateway.
+type MailboxPeer struct {
+	Agent   string
+	Title   string
+	AddedAt time.Time
+}
+
+// AddMailboxPeer adds an agent. It starts without access, whatever an earlier agent of that name had.
+func (s *Store) AddMailboxPeer(ctx context.Context, p MailboxPeer) error {
+	return s.mailboxTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO mbx_peers (agent, title, added_at) VALUES (?, ?, ?)`, p.Agent, p.Title, p.AddedAt.Unix()); err != nil {
+			return err
+		}
+		return endMailboxAccess(ctx, tx, p.Agent)
+	})
+}
+
+// PutMailboxPeer changes the title of an agent. One that is known only by its start URL gets an entry.
+func (s *Store) PutMailboxPeer(ctx context.Context, p MailboxPeer) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mbx_peers (agent, title, added_at) VALUES (?, ?, ?)
+		ON CONFLICT (agent) DO UPDATE SET title = excluded.title`, p.Agent, p.Title, p.AddedAt.Unix())
+	return err
+}
+
+func (s *Store) ListMailboxPeers(ctx context.Context) ([]MailboxPeer, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT agent, title, added_at FROM mbx_peers ORDER BY added_at, agent`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []MailboxPeer
+	for rows.Next() {
+		var p MailboxPeer
+		var at int64
+		if err := rows.Scan(&p.Agent, &p.Title, &at); err != nil {
+			return nil, err
+		}
+		p.AddedAt = time.Unix(at, 0)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// DeleteMailboxPeer forgets an agent that the human added, with its start URL, its key, its
+// connections and its callback hosts. Its subscriptions end with those, and its letters stay.
+func (s *Store) DeleteMailboxPeer(ctx context.Context, agent string) error {
+	return s.mailboxTx(ctx, func(tx *sql.Tx) error {
+		var known int64
+		for _, q := range []string{`DELETE FROM mbx_peers WHERE agent = ?`, `DELETE FROM mbx_starts WHERE agent = ?`} {
+			res, err := tx.ExecContext(ctx, q, agent)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			known += n
+		}
+		if known == 0 {
+			return ErrNotFound
+		}
+		return endMailboxAccess(ctx, tx, agent)
+	})
+}
+
+func endMailboxAccess(ctx context.Context, tx *sql.Tx, agent string) error {
+	for _, q := range []string{
+		`UPDATE mbx_agent_keys SET revoked = 1 WHERE agent = ?`,
+		`DELETE FROM mbx_connection_tokens WHERE conn_id IN (SELECT conn_id FROM mbx_connections WHERE agent = ?)`,
+		`DELETE FROM mbx_connections WHERE agent = ?`,
+		`DELETE FROM mbx_callback_hosts WHERE agent = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, agent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) mailboxTx(ctx context.Context, do func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `DELETE FROM mbx_starts WHERE agent = ?`, agent)
-	if err != nil {
+	if err := do(tx); err != nil {
 		return err
-	}
-	if err := requireRow(res, ErrNotFound); err != nil {
-		return err
-	}
-	if access {
-		for _, q := range []string{
-			`UPDATE mbx_agent_keys SET revoked = 1 WHERE agent = ?`,
-			`DELETE FROM mbx_connection_tokens WHERE conn_id IN (SELECT conn_id FROM mbx_connections WHERE agent = ?)`,
-			`DELETE FROM mbx_connections WHERE agent = ?`,
-		} {
-			if _, err := tx.ExecContext(ctx, q, agent); err != nil {
-				return err
-			}
-		}
 	}
 	return tx.Commit()
 }

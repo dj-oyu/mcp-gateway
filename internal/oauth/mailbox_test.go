@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"net/http"
@@ -45,13 +46,26 @@ func newMbxOAuth(t *testing.T) *mbxOAuth {
 	clock := func() time.Time { return f.now }
 	srv := oauth.NewServer(oauth.Config{
 		IssuerURL: "https://sbc.ts.net", AllowedGoogleSub: "owner", Store: st, OIDC: &fakeOIDC{subject: "owner"}, Clock: clock,
-		MailboxAgents: func() []oauth.MailboxAgent {
-			return []oauth.MailboxAgent{{Name: "dots", Title: "OpenAI Dots"}, {Name: "grok"}}
+		MailboxAgents: func() (out []oauth.MailboxAgent) {
+			for _, p := range f.box.Peers() {
+				out = append(out, oauth.MailboxAgent{Name: p.Name, Title: p.Title})
+			}
+			return out
+		},
+		NewMailboxAgent: &oauth.NewMailboxAgent{
+			Suggest: func(client string) (string, string) { return f.box.SuggestAgent(client) },
+			Add: func(ctx context.Context, name, title string) (string, error) {
+				err := f.box.AddAgent(ctx, name, title)
+				if why := mailbox.StartError(""); errors.As(err, &why) {
+					return why.Error(), nil
+				}
+				return "", err
+			},
 		},
 	})
 	srv.RegisterRoutes(f.mux)
 	f.mux.Handle("/mcp", srv.RequireBearer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})))
-	f.box = mailbox.New(mailbox.Config{Store: st, Peers: []mailbox.Peer{{Name: "dots"}, {Name: "grok"}}, Clock: clock})
+	f.box = mailbox.New(mailbox.Config{Store: st, Peers: []mailbox.Peer{{Name: "dots", Title: "OpenAI Dots"}, {Name: "grok"}}, Clock: clock})
 	return f
 }
 
@@ -162,7 +176,7 @@ func TestMailboxOAuth_TokenOpensOnlyTheMailbox(t *testing.T) {
 	} {
 		client := registerClient(t, f.mux, mbxBack)
 		id, page := f.login(c.base+"/authorize", client, c.resource)
-		if body := page.Body.String(); id == "" || !strings.Contains(body, "chat.example.com") || !strings.Contains(body, "gemini-cli") || strings.Contains(body, "checked") {
+		if body := page.Body.String(); id == "" || !strings.Contains(body, "chat.example.com") || !strings.Contains(body, "gemini-cli") || strings.Contains(body, "required checked") {
 			t.Fatal(body)
 		}
 		csp := page.Header().Get("Content-Security-Policy")
@@ -320,6 +334,68 @@ func TestMailboxOAuth_ASecondPressChangesNothing(t *testing.T) {
 	f.now = f.now.Add(6 * time.Minute)
 	if rec := press(id, "allow", "dots"); rec.Code != http.StatusForbidden {
 		t.Fatal("a press after the code ran out:", rec.Code)
+	}
+}
+
+// An app that nobody registered before gets a name on the page itself.
+func TestMailboxOAuth_TheHumanAddsAnAgent(t *testing.T) {
+	f := newMbxOAuth(t)
+	client := registerClient(t, f.mux, mbxBack) // calls itself gemini-cli
+	id, page := f.login("/agents/authorize", client, "")
+	if body := page.Body.String(); !strings.Contains(body, `value=":new"`) || !strings.Contains(body, `name="new_name" value="gemini-cli"`) || len(f.box.Peers()) != 2 {
+		t.Fatal(body)
+	}
+	press := func(id string, page *httptest.ResponseRecorder, answer, name, title string) *httptest.ResponseRecorder {
+		return f.post("/oauth/consent", url.Values{"id": {id}, "answer": {answer}, "agent": {":new"}, "new_name": {name}, "new_title": {title}}, page.Result().Cookies()...)
+	}
+	// A name that cannot be used comes back with the reason, and the question stays open.
+	for name, why := range map[string]string{"dots": "もう使われています", "Bad Name": "名前は英小文字で", "claude": "名前は英小文字で", "": "名前は英小文字で", `"><script>`: "名前は英小文字で"} {
+		rec := press(id, page, "allow", name, "<b>表示名")
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || rec.Header().Get("Refresh") != "" || !strings.Contains(body, why) || !strings.Contains(body, `name="id" value="`+id+`"`) ||
+			!strings.Contains(body, `name="new_name" value="`+html.EscapeString(name)+`"`) && name != `"><script>` || strings.Contains(body, "<script>") || strings.Contains(body, "<b>") || !strings.Contains(body, `value=":new" required checked`) {
+			t.Fatalf("%q = %d %s", name, rec.Code, body)
+		}
+	}
+	// Without the cookie of that page nothing is added, and neither with "deny".
+	if rec := f.post("/oauth/consent", url.Values{"id": {id}, "answer": {"allow"}, "agent": {":new"}, "new_name": {"forged"}}); rec.Code != http.StatusForbidden {
+		t.Fatal(rec.Code)
+	}
+	id2, page2 := f.login("/agents/authorize", client, "")
+	if rec := press(id2, page2, "deny", "denied", ""); !strings.Contains(rec.Header().Get("Refresh"), "access_denied") {
+		t.Fatal(rec.Header())
+	}
+	if len(f.box.Peers()) != 2 {
+		t.Fatal(f.box.Peers())
+	}
+
+	first := press(id, page, "allow", " gemini ", "Gemini")
+	again := press(id, page, "allow", "other", "")
+	if r := first.Header().Get("Refresh"); r == "" || again.Header().Get("Refresh") != r {
+		t.Fatal(first.Code, first.Body, again.Body)
+	}
+	if p := f.box.Peers(); len(p) != 3 || p[2].Name != "gemini" || p[2].Title != "Gemini" {
+		t.Fatal(p)
+	}
+	back, _ := url.Parse(strings.TrimPrefix(first.Header().Get("Refresh"), "0;url="))
+	status, tok := f.token("/agents/token", f.codeForm(client, back.Query().Get("code")))
+	if status != http.StatusOK {
+		t.Fatal(tok)
+	}
+	if mcp, agent := f.opens(tok["access_token"]); mcp || agent != "gemini" {
+		t.Fatal(mcp, agent)
+	}
+	// Removed, its token opens nothing, also after someone else gets the name.
+	for _, change := range []func() error{
+		func() error { return f.box.RemoveAgent(context.Background(), "gemini") },
+		func() error { return f.box.AddAgent(context.Background(), "gemini", "") },
+	} {
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		if _, agent := f.opens(tok["access_token"]); agent != "" {
+			t.Fatal("still open for", agent)
+		}
 	}
 }
 

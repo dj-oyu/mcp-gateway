@@ -50,6 +50,15 @@ func (s *Server) registerMailboxRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/mailbox/connections/{id}/revoke", s.mailboxAction(func(r *http.Request) error {
 		return s.box.RevokeConnection(r.Context(), r.PathValue("id"))
 	}))
+	mux.HandleFunc("POST /ui/mailbox/agents/add", s.mailboxAction(func(r *http.Request) error {
+		return s.box.AddAgent(r.Context(), r.PostFormValue("agent"), r.PostFormValue("title"))
+	}))
+	mux.HandleFunc("POST /ui/mailbox/agents/title", s.mailboxAction(func(r *http.Request) error {
+		return s.box.SetTitle(r.Context(), r.PostFormValue("agent"), r.PostFormValue("title"))
+	}))
+	mux.HandleFunc("POST /ui/mailbox/agents/remove", s.mailboxAction(func(r *http.Request) error {
+		return s.box.RemoveAgent(r.Context(), r.PostFormValue("agent"))
+	}))
 	// Neither the URL nor the token is ever sent back.
 	mux.HandleFunc("POST /ui/mailbox/starts", s.mailboxAction(func(r *http.Request) error {
 		return s.box.SetStart(r.Context(), r.PostFormValue("agent"), r.PostFormValue("url"), r.PostFormValue("token"))
@@ -313,15 +322,15 @@ type connectionView struct {
 }
 
 type startView struct {
-	Host  string `json:"host"`
-	Added bool   `json:"added"` // the agent is registered only through this entry
+	Host string `json:"host"`
 }
 
 type agentView struct {
 	Name        string           `json:"name"`
 	Title       string           `json:"title"`
-	Own         bool             `json:"own"` // Claude, which needs neither a key nor a login here
-	Dot         string           `json:"dot"` // in use, ready but not seen since the start, or without access
+	Own         bool             `json:"own"`   // Claude, which needs neither a key nor a login here
+	Added       bool             `json:"added"` // by the human on a page, who may also rename and remove it
+	Dot         string           `json:"dot"`   // in use, ready but not seen since the start, or without access
 	Key         *keyView         `json:"key"`
 	Connections []connectionView `json:"connections"` // made by an OAuth login
 	LastSeen    string           `json:"lastSeen"`
@@ -372,7 +381,7 @@ func (s *Server) agents(ctx context.Context) ([]agentView, error) {
 		out[0].Dot = "ready"
 	}
 	for _, p := range s.box.Peers() {
-		a := agentView{Name: p.Name, Title: p.Title, LastSeen: iso(s.box.LastSeen(p.Name))}
+		a := agentView{Name: p.Name, Title: p.Title, Added: s.box.Added(p.Name), LastSeen: iso(s.box.LastSeen(p.Name))}
 		for _, k := range keys {
 			if k.Agent == a.Name {
 				a.Key = &keyView{k.KeyID, iso(k.CreatedAt)}
@@ -385,7 +394,7 @@ func (s *Server) agents(ctx context.Context) ([]agentView, error) {
 		}
 		for _, st := range starts {
 			if st.Agent == a.Name {
-				a.Start = &startView{st.Host, st.Added}
+				a.Start = &startView{st.Host}
 			}
 		}
 		for _, h := range hosts {
