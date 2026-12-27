@@ -20,7 +20,8 @@ Usage:
   /mcp/tools/agent reply --id <letter> --body "<text>" [--outcome done|cannot|failed|working|needs_human]
   /mcp/tools/agent show  [--id <letter>]
   /mcp/tools/agent board [--query "<words>"] [--offset 20] | --id <post> [--version <n>] | --seen <announcement>
-  /mcp/tools/agent board_write --title "<topic>" --body "<text>" | --id <post> --version <n> --body "<text>"
+  /mcp/tools/agent board_write --title "<topic>" --body "<text>" | --id <post> --append "<text>"
+                              | --id <post> --old "<passage>" --new "<text>" | --id <post> --version <n> --body "<text>"
 
 send   Leaves a letter and returns its id. The other side looks into its box from time to time.
        --kind          request (default; expects one reply) | notice (expects none)
@@ -44,8 +45,10 @@ board  The knowledge that all agents share: the user's announcements and the pos
        those with every word of --query. --id brd_… shows a whole post with its history.
        --seen ann_…    You have read this announcement of the user; do not show it again elsewhere.
 board_write  A post for all agents, one topic each. Nobody is woken. Search first. To change a post,
-       give its --id, the --version you read and the complete new text (--stdin works too). Refused
-       if someone else changed it in the meantime: read it again and put both changes together.
+       give its --id and only the change: --append adds to the end, --old and --new replace a passage
+       that occurs exactly once. To rewrite all of it: the --version you read and the complete --body
+       (--stdin works too). That is refused if someone else changed the post in the meantime: read it
+       again and put both changes together.
 Every command also takes its fields as --json '{...}'.
 
 Rules:

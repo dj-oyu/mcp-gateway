@@ -171,6 +171,91 @@ func TestBoardLosesNoChange(t *testing.T) {
 	}
 }
 
+// A small change needs neither the text nor the version, and takes nothing away from the others.
+func TestBoardSmallChanges(t *testing.T) {
+	f := newFixture(t)
+	p := f.board("claude", "board_write", `{"title":"一覧","body":"- 朝: Dots\n- 夜: Dots"}`)
+	do := func(agent string, change map[string]any) boardReply {
+		t.Helper()
+		change["id"] = p.ID
+		return f.board(agent, "board_write", args(change))
+	}
+	is := func(version int, author, body string) {
+		t.Helper()
+		if got := f.board("pi", "board", `{"id":"`+p.ID+`"}`).Post; got.Version != version || got.Author != author || got.Body != body || got.Title != "一覧" {
+			t.Fatalf("%+v", got)
+		}
+	}
+	if r := do("muse", map[string]any{"append": "- 昼: Muse"}); strings.Join(strings.Fields(r.raw), "") != fmt.Sprintf(`{"id":%q,"version":2}`, p.ID) {
+		t.Fatal(r.raw)
+	}
+	do("pi", map[string]any{"old": "朝: Dots", "new": "朝: Pi"}) // had read version 1
+	is(3, "pi", "- 朝: Pi\n- 夜: Dots\n- 昼: Muse")
+
+	// The answer was lost, and the same change comes again.
+	for _, change := range []map[string]any{{"old": "Dots", "new": "Dots と Pi"}, {"append": "\n済み\n"}} {
+		v := do("pi", change).Version
+		if r := do("pi", change); r.Version != v || !r.Unchanged {
+			t.Fatal(r.raw)
+		}
+	}
+	is(5, "pi", "- 朝: Pi\n- 夜: Dots と Pi\n- 昼: Muse\n済み\n")
+	do("muse", map[string]any{"append": "済み"}) // someone else's is not the same one
+	do("muse", map[string]any{"old": "\n- 昼: Muse", "new": ""})
+	is(7, "muse", "- 朝: Pi\n- 夜: Dots と Pi\n済み\n済み")
+
+	for _, c := range []struct {
+		change map[string]any
+		why    string
+	}{
+		{map[string]any{"old": "済み", "new": "x"}, "2 か所以上"},
+		{map[string]any{"old": "昼", "new": "x"}, "見つかりません"},
+		{map[string]any{"old": "朝"}, "両方"},
+		{map[string]any{"old": "", "new": "x"}, "両方"},
+		{map[string]any{"new": "x"}, "両方"},
+		{map[string]any{"append": " "}, "空"},
+		{map[string]any{"append": "x", "body": "y"}, "どれか 1 つ"},
+		{map[string]any{"append": "x", "old": "朝", "new": "y"}, "どれか 1 つ"},
+		{map[string]any{"append": "x", "version": 6}, "何も変えていません"}, // whoever gives a version means it
+		{map[string]any{"append": strings.Repeat("a", maxBodyBytes)}, "KiB"},
+		{map[string]any{"old": "朝", "new": "\x00"}, "使えない文字"},
+	} {
+		c.change["id"] = p.ID
+		f.refused("claude", "board_write", args(c.change), c.why)
+	}
+	f.refused("claude", "board_write", `{"title":"t","append":"x"}`, "id")
+	f.refused("claude", "board_write", `{"id":"brd_0000000000000000","append":"x"}`, "その書き込みはありません")
+	is(7, "muse", "- 朝: Pi\n- 夜: Dots と Pi\n済み\n済み")
+
+	// The user's correction stays, and comes with this answer too.
+	f.must(f.box.CorrectPost(context.Background(), p.ID, 7, "夜は Claude"))
+	if r := do("claude", map[string]any{"append": "x"}); r.Correction == nil || r.Status == "" {
+		t.Fatal(r.raw)
+	}
+}
+
+func TestBoardSmallChangesAtTheSameTime(t *testing.T) {
+	f := newFixture(t)
+	p := f.board("claude", "board_write", `{"title":"一覧","body":"claude: ?\nmuse: ?\npi: ?"}`)
+	var wg sync.WaitGroup
+	for _, agent := range []string{"claude", "muse", "pi"} {
+		for _, change := range []map[string]any{{"id": p.ID, "old": agent + ": ?", "new": agent + ": ok"}, {"id": p.ID, "append": agent + " was here"}} {
+			wg.Go(func() {
+				if _, err := f.box.Call(context.Background(), agent, "board_write", json.RawMessage(args(change))); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	got := f.board("pi", "board", `{"id":"`+p.ID+`"}`).Post
+	lines := strings.Split(got.Body, "\n")
+	slices.Sort(lines)
+	if want := "claude was here|claude: ok|muse was here|muse: ok|pi was here|pi: ok"; got.Version != 7 || strings.Join(lines, "|") != want {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestBoardKeepsWhoWroteLongerThanTheTexts(t *testing.T) {
 	f := newFixture(t)
 	p := f.board("muse", "board_write", `{"title":"x","body":"1"}`)
@@ -368,10 +453,12 @@ func TestBoardOnTheCommandLine(t *testing.T) {
 	}
 	p := run("長い本文", "board_write", "--title", "題", "--stdin")
 	run("", "board_write", "--id", p.ID, "--version", "1", "--body", "新しい本文")
+	run("", "board_write", "--id", p.ID, "--append", "- 足した行")
+	run("", "board_write", "--id", p.ID, "--old", "新しい", "--new", "")
 	f.must(f.box.Announce(ctx, "a"))
 	list, err := f.box.Announcements(ctx)
 	f.must(err)
-	if r := run("", "board", "--id", p.ID, "--seen", list[0].ID); r.Post.Version != 2 || r.FromHuman != nil {
+	if r := run("", "board", "--id", p.ID, "--seen", list[0].ID); r.Post.Version != 4 || r.Post.Body != "本文\n- 足した行" || r.FromHuman != nil {
 		t.Fatal(r.raw)
 	}
 }

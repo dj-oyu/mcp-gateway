@@ -187,6 +187,13 @@ func TestE2E_LettersBetweenAgents(t *testing.T) {
 	if n := strings.Count(last, `"name_type": "self"`); n != 3 || !strings.Contains(last, `"author": "claude",`) { // the post, and versions 3 and 1
 		t.Fatal(n, last)
 	}
+	// A small change, through each of the three doors.
+	post(gemini, map[string]any{"name": "Gemini", "id": memo, "old": "また", "new": "もう一度"}, false)
+	claudeRuns(`/mcp/tools/agent board_write --id ` + memo + ` --append "- Claude"`)
+	text(rpc("/agents/mcp", key, "tools/call", map[string]any{"name": "board_write", "arguments": map[string]any{"id": memo, "append": "- Muse"}}), false)
+	if last := claudeRuns("/mcp/tools/agent board --id " + memo); !strings.Contains(last, `もう一度直した\n- Claude\n- Muse"`) {
+		t.Fatal(last)
+	}
 	for _, name := range []string{"send", "wait", "reply", "show"} {
 		if out := rpc("/mcp", gemini, "tools/call", map[string]any{"name": name}); out["error"] == nil {
 			t.Fatalf("%s is open on /mcp: %v", name, out)

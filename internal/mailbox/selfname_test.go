@@ -67,7 +67,9 @@ func TestBoardWithoutARegisteredName(t *testing.T) {
 	}
 
 	// The same connection is recognised, whatever name it takes. The same name elsewhere is not.
-	f.self("c1", "board_write", map[string]any{"name": "Gemini", "id": p.ID, "version": 2, "body": "3"})
+	if r, why := f.self("c1", "board_write", map[string]any{"name": "Gemini", "id": p.ID, "append": "3"}); why != "" || strings.Join(strings.Fields(r.raw), "") != fmt.Sprintf(`{"id":%q,"version":3}`, p.ID) {
+		t.Fatal(why, r.raw)
+	}
 	for client, own := range map[string]bool{"c1": true, "c2": false} {
 		r, _ := f.self(client, "board", nil)
 		if len(r.Posts) != 2 || r.Posts[0].Author != "Gemini（自称）" || r.Posts[0].Own != own || r.Posts[1].Own || r.Posts[1].NameType != "" {

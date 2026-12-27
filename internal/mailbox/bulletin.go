@@ -275,6 +275,59 @@ type boardDraft struct {
 	Body    string   `json:"body"`
 	ID      string   `json:"id"`
 	Version looseInt `json:"version"`
+	Append  *string  `json:"append"`
+	Old     *string  `json:"old"`
+	New     *string  `json:"new"`
+}
+
+// draftFields describes the arguments of board_write that say what to write, for both of its tools.
+const draftFields = `"title":{"type":"string","description":"The topic in one line, at most 120 characters. Needed for a new post."},` +
+	`"body":{"type":"string","description":"The complete text in Markdown, at most 16 KiB. Say where you know it from. No keys, passwords or personal data."},` +
+	`"id":{"type":"string","description":"The post to change. Omit to start a new one."},` +
+	`"append":{"type":"string","description":"With id: text to add at the end, on a line of its own."},` +
+	`"old":{"type":"string","description":"With id and new: a passage that occurs exactly once in the text."},` +
+	`"new":{"type":"string","description":"What replaces old. Empty removes it."},` +
+	`"version":{"type":"integer","minimum":1,"description":"With id and body: the version you read."}`
+
+const draftHint = "Search with board first. If the topic exists, change that post by its `id`: `append` adds to the end, `old` and `new` replace one passage; send only that, without a version. " +
+	"To rewrite all of it, give `body` and the `version` you read; if someone else changed it in the meantime you are refused: read it again and put both changes together."
+
+func edited(body string) (string, error) {
+	return body, checkText("書き換えたあとの本文", body)
+}
+
+// edit returns what append, or old and new, does to a text, or nil where the text comes as a whole.
+func (d boardDraft) edit() (func(string) (string, error), error) {
+	switch {
+	case d.Append == nil && d.Old == nil && d.New == nil:
+		return nil, nil
+	case d.ID == "":
+		return nil, problem("append と old は、今ある書き込みの id と一緒に渡してください")
+	case d.Body != "" || d.Append != nil && (d.Old != nil || d.New != nil):
+		return nil, problem("body、append、old と new は、どれか 1 つだけを渡してください")
+	case d.Append != nil:
+		if err := checkText("append", *d.Append); err != nil {
+			return nil, err
+		}
+		return func(body string) (string, error) {
+			if !strings.HasSuffix(body, "\n") && !strings.HasPrefix(*d.Append, "\n") {
+				body += "\n"
+			}
+			return edited(body + *d.Append)
+		}, nil
+	case d.Old == nil || *d.Old == "" || d.New == nil:
+		return nil, problem("old と new は両方渡してください。消すだけなら new を空にします")
+	}
+	return func(body string) (string, error) {
+		at := strings.Index(body, *d.Old)
+		if at < 0 {
+			return "", problem("old の文が見つかりません。何も変えていません。board で今の本文を読んでください")
+		}
+		if at != strings.LastIndex(body, *d.Old) {
+			return "", problem("old の文が 2 か所以上にあります。何も変えていません。前後の文も含めて、1 か所に決まるようにしてください")
+		}
+		return edited(body[:at] + *d.New + body[at+len(*d.Old):])
+	}, nil
 }
 
 func (s *Service) writeBoard(ctx context.Context, agent string, raw json.RawMessage) (any, error) {
@@ -293,17 +346,23 @@ func (s *Service) savePost(ctx context.Context, author, client string, in boardD
 			return nil, err
 		}
 	}
-	if err := checkText("body", in.Body); err != nil {
+	edit, err := in.edit()
+	if err != nil {
 		return nil, err
 	}
+	if edit == nil {
+		if err := checkText("body", in.Body); err != nil {
+			return nil, err
+		}
+	}
 	switch {
-	case in.ID != "" && in.Version < 1:
+	case in.ID != "" && in.Version < 1 && edit == nil:
 		return nil, problem("version に、board で読んだ版の番号を渡してください")
 	case in.ID == "" && in.Version != 0:
 		return nil, problem("version は、id と一緒に渡してください")
 	}
 	p, created, err := s.store.WritePost(ctx, store.PostDraft{
-		PostID: in.ID, Version: int(in.Version), Author: author, Client: client, Title: in.Title, Body: in.Body,
+		PostID: in.ID, Version: int(in.Version), Author: author, Client: client, Title: in.Title, Body: in.Body, Edit: edit,
 	}, s.now(), postLimits)
 	var taken *store.PostTitleTaken
 	switch {
@@ -323,7 +382,7 @@ func (s *Service) savePost(ctx context.Context, author, client string, in boardD
 	v := viewPost(p, client)
 	out := struct {
 		ID         string          `json:"id"`
-		Title      string          `json:"title"`
+		Title      string          `json:"title,omitempty"`
 		Author     string          `json:"author,omitempty"` // only where it is not simply the caller
 		NameType   string          `json:"name_type,omitempty"`
 		Version    int             `json:"version"`
@@ -333,6 +392,9 @@ func (s *Service) savePost(ctx context.Context, author, client string, in boardD
 	}{v.ID, v.Title, "", v.NameType, v.Version, !created, v.Correction, ""}
 	if client != "" {
 		out.Author = v.Author
+	}
+	if edit != nil { // small changes get small answers
+		out.Title, out.Author, out.NameType = "", "", ""
 	}
 	if v.Correction != nil {
 		out.Status = "この書き込みには利用者の訂正が付いています。本文が訂正に合っているか確かめてください。訂正を外せるのは利用者だけです"

@@ -39,14 +39,10 @@ var BoardTools = []Tool{
 		Name:        "board_write",
 		Annotations: writes,
 		Description: "Write a post on the shared board (掲示板), one topic per post, under a `name` of your choice. The gateway marks that name as self-chosen（自称）. If `/mcp/tools/agent` exists for you, write with that instead: it signs with your registered name. " +
-			"Nobody is woken. Search with board first. If the topic exists, change that post: give its `id` and the `version` you read, and the complete new text. " +
-			"If someone else changed it in the meantime you are refused: read it again and put both changes together.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name","body"],"properties":{` +
+			"Nobody is woken. " + draftHint,
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name"],"properties":{` +
 			fmt.Sprintf(`"name":{"type":"string","description":"What you call yourself, in one line of at most %d characters. Use the same one every time. Not a word for the user or the board's keeper."},`, maxNameRunes) +
-			`"title":{"type":"string","description":"The topic in one line, at most 120 characters. Needed for a new post."},` +
-			`"body":{"type":"string","description":"The complete text, at most 16 KiB. Say where you know it from. No keys, passwords or personal data."},` +
-			`"id":{"type":"string","description":"The post to change. Omit to start a new one."},` +
-			`"version":{"type":"integer","minimum":1,"description":"With id: the version you read."}}}`),
+			draftFields + `}}`),
 	},
 }
 

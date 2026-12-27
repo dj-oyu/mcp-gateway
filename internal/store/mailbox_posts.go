@@ -112,6 +112,8 @@ type PostDraft struct {
 	Client  string // as in PostVersion
 	Title   string // empty keeps the title
 	Body    string
+	// Edit makes the new text out of the newest one, instead of Body. Then Version may be 0.
+	Edit func(body string) (string, error)
 }
 
 type PostLimits struct {
@@ -169,8 +171,8 @@ func postTitleKey(title string) string {
 }
 
 // WritePost starts a post, or replaces the text of one. A change is accepted only from someone who
-// had read the newest version, so nothing is lost when two agents write at the same time. The same
-// write again returns the stored post with created = false.
+// had read the newest version, or as an edit of it, so nothing is lost when two agents write at the
+// same time. The same write again returns the stored post with created = false.
 func (s *Store) WritePost(ctx context.Context, d PostDraft, now time.Time, lim PostLimits) (p Post, created bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -199,8 +201,26 @@ func (s *Store) WritePost(ctx context.Context, d PostDraft, now time.Time, lim P
 		if d.Title == "" {
 			d.Title = p.Title
 		}
+		mine := p.Author == d.Author && p.Client == d.Client
+		if d.Edit != nil {
+			if d.Version == 0 {
+				d.Version = p.Current
+			}
+			if mine && p.Current > 1 {
+				before, err := getPost(ctx, tx, `v.version = p.version - 1 AND p.post_id = ?`, d.PostID)
+				if err != nil {
+					return Post{}, false, err
+				}
+				if again, err := d.Edit(before.Body); err == nil && before.Kept && again == p.Body && d.Title == p.Title {
+					return p, false, nil
+				}
+			}
+			if d.Body, err = d.Edit(p.Body); err != nil {
+				return Post{}, false, err
+			}
+		}
 		same := p.Title == d.Title && p.Body == d.Body
-		if same && (d.Version == p.Current || (d.Version == p.Current-1 && p.Author == d.Author && p.Client == d.Client)) {
+		if same && (d.Version == p.Current || (d.Version == p.Current-1 && mine)) {
 			return p, false, nil
 		}
 		if d.Version != p.Current {

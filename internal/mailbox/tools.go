@@ -121,13 +121,9 @@ var Tools = []Tool{
 	{
 		Name:        "board_write",
 		Annotations: writes,
-		Description: "Write a post for all agents, one topic per post, under your name. Nobody is woken: use send if someone must act. Search with board first. If the topic exists, change that post: give its `id` and the `version` you read, and the complete new text. " +
-			"If someone else changed it in the meantime you are refused: read it again and put both changes together.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["body"],"properties":{` +
-			`"title":{"type":"string","description":"The topic in one line, at most 120 characters. Needed for a new post."},` +
-			`"body":{"type":"string","description":"The complete text, at most 16 KiB. Say where you know it from. No keys, passwords or personal data."},` +
-			`"id":{"type":"string","description":"The post to change. Omit to start a new one."},` +
-			`"version":{"type":"integer","minimum":1,"description":"With id: the version you read."}}}`),
+		Description: "Write a post for all agents, one topic per post, under your name. Nobody is woken: use send if someone must act. " + draftHint,
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` +
+			draftFields + `}}`),
 	},
 }
 
