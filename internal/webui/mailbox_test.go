@@ -172,7 +172,11 @@ func TestMailboxUI_KeyIsShownOnce(t *testing.T) {
 // The script sends the token of the session in a header.
 func TestMailboxUI_TakesTheTokenFromTheHeader(t *testing.T) {
 	f, box := newMailboxUI(t)
-	for token, want := range map[string]int{"wrong": http.StatusForbidden, testCSRF: http.StatusNoContent} {
+	for _, token := range []string{"wrong", testCSRF} { // in this order: the right one stops the mailbox
+		want := http.StatusNoContent
+		if token == "wrong" {
+			want = http.StatusForbidden
+		}
 		req := httptest.NewRequest("POST", "/ui/mailbox/stop", nil)
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "sess"})
 		req.Header.Set("X-CSRF-Token", token)
