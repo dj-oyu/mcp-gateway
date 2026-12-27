@@ -89,6 +89,7 @@ Linux SBC 上の Go Gateway が単一の OAuth 2.1 Authorization Server 兼 Prot
      - 旧リフレッシュトークンを `used=1` にマーク。
      - 新しい Access Token（TTL: 1 時間）と新しい Refresh Token（TTL: 30 日、`parent_hash = 旧ハッシュ`）を同一 `family_id` で発行。
      - レスポンスに新しい `access_token`, `refresh_token`, `token_type: "Bearer"`, `expires_in: 3600` を返す。
+  6. 例外: 戻り先がすべて Google のアカウント連携のクライアント（Gemini）には、同じ Refresh Token を返し、期限だけを 30 日延ばす。替えると 2 回目の更新で 4 に当たって切れるためである。
 
 ### 2.6 トークン失効 (`POST /revoke`, RFC 7009)
 - 必須: `token`（Access Token または Refresh Token）

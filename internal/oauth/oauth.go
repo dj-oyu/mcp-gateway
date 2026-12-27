@@ -496,6 +496,9 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate rotated tokens")
 		return
 	}
+	if c, err := s.store.GetClient(r.Context(), clientID); err == nil && keepsRefreshToken(c.RedirectURIs) {
+		rawNewRefresh = rawRefresh
+	}
 
 	now := s.now()
 	err = s.store.RotateRefreshToken(

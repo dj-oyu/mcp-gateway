@@ -49,7 +49,7 @@ export function board() {
   }
 
   return when(() => !!now(), known => !known ? loading() : [
-    el('p', { class: 'meta' }, '登録した全員が書けて、探せて、読めます。書いても誰も起こしません。必要なエージェントが自分で読みに来ます。'),
+    el('p', { class: 'meta' }, '登録した相手と、機器用の接続のアプリが書けて、読めます。（自称）は、gateway が確かめていない名前です。書いても誰も起こしません。'),
     each(() => now()?.announcements, a => a.id, note),
     el('section', null, fold('announce', el('b', null, '管理人としてお知らせを書く'), () => !!text.peek(), el('form', { class: 'fields', id: 'announce', onsubmit: announce },
       problem(error),

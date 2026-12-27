@@ -172,7 +172,7 @@ func main() {
 	vfsExec := vfs.New(reg, disp, backendClient)
 	vfsExec.MountAttention(attn)
 	vfsExec.MountMailbox(box)
-	mcpSrv := mcpserver.New(vfsExec)
+	mcpSrv := mcpserver.New(vfsExec, box)
 
 	var tunnelRunner *openaitunnel.Runner
 	if cfg.OpenAITunnelID != "" {

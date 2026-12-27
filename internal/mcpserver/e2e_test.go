@@ -145,7 +145,7 @@ func TestE2E_OAuthDiscoveryVFSAndZeroCrossTalk(t *testing.T) {
 	disp := dispatcher.New(cli, time.Hour)
 	vfsExec := vfs.New(reg, disp, cli)
 	vfsExec.MountAttention(attention.New(attention.Config{Store: st}))
-	mcpSrv := mcpserver.New(vfsExec)
+	mcpSrv := mcpserver.New(vfsExec, nil)
 
 	pubMux := http.NewServeMux()
 	oauthSrv.RegisterRoutes(pubMux)

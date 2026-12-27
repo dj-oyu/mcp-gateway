@@ -56,7 +56,7 @@ Windows PC 上の各 MCP ワーカー（`esp-device-broker-mcp`, `pi-sandbox` �
 
 ## 2. MCP 単一ツールインターフェース (`mcp_exec`)
 
-Gateway がクライアントへ `tools/list` で公開するツールは `mcp_exec` 1 本のみとする。
+Gateway がクライアントへ `tools/list` で公開するツールは `mcp_exec` 1 本のみとする。例外は掲示板の `board` と `board_write` で、`/mcp` の接続だけに出す（[08](./08-agent-mailbox.md) §9.6）。
 
 ```json
 {

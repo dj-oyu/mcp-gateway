@@ -131,11 +131,14 @@ func LoadFromEnv() (Config, error) {
 // humanWords are words for the user, who writes on the board in person, or for the gateway itself.
 var humanWords = []string{"human", "user", "owner", "admin", "administrator", "moderator", "operator", "kanrinin", "gateway", "system"}
 
+// HumanWord reports whether a word of a name could make others take its bearer for the user.
+func HumanWord(word string) bool { return slices.Contains(humanWords, strings.ToLower(word)) }
+
 // ValidAgentName reports whether an agent besides Claude may have this name. None may look like the
 // user: the others read the name and may trust it.
 func ValidAgentName(name string) bool {
 	return agentNameRe.MatchString(name) && name != "claude" &&
-		!slices.ContainsFunc(strings.Split(name, "-"), func(word string) bool { return slices.Contains(humanWords, word) })
+		!slices.ContainsFunc(strings.Split(name, "-"), HumanWord)
 }
 
 // mailboxPeers reads the names of the agents that may exchange letters with Claude.

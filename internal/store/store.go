@@ -238,6 +238,10 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
+	if err := addPostClient(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate posts: %w", err)
+	}
 	if dbPath != ":memory:" {
 		ownerOnly(dbPath)
 	}
@@ -500,6 +504,7 @@ func (s *Store) LookupRefreshToken(ctx context.Context, refreshHash string) (Ref
 // RotateRefreshToken performs atomic refresh token rotation with reuse detection.
 // If oldRefreshHash was already used, the ENTIRE token family is immediately revoked
 // and ErrTokenReuse is returned (Quint INV: reuseRevokesEntireFamily).
+// If newRefresh is the old token, that one goes on, until its new end.
 func (s *Store) RotateRefreshToken(ctx context.Context, oldRefreshHash, clientID string, now time.Time, newAccess AccessToken, newRefresh RefreshToken) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -549,14 +554,21 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldRefreshHash, clientID
 		return ErrExpired
 	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE oauth_refresh_tokens SET used = 1 WHERE token_hash = ?`, oldRefreshHash); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO oauth_access_tokens (token_hash, family_id, client_id, subject, scope, resource, expires_at, revoked)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
 		newAccess.TokenHash, familyID, newAccess.ClientID, newAccess.Subject, newAccess.Scope, newAccess.Resource, newAccess.ExpiresAt.Unix(),
 	); err != nil {
+		return err
+	}
+	if newRefresh.TokenHash == oldRefreshHash {
+		if _, err := tx.ExecContext(ctx, `UPDATE oauth_refresh_tokens SET expires_at = ? WHERE token_hash = ?`,
+			newRefresh.ExpiresAt.Unix(), oldRefreshHash); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_refresh_tokens SET used = 1 WHERE token_hash = ?`, oldRefreshHash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,

@@ -44,7 +44,7 @@ func TestE2E_LettersBetweenAgents(t *testing.T) {
 	exec.MountMailbox(box)
 	mux := http.NewServeMux()
 	oauthSrv.RegisterRoutes(mux)
-	mux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpserver.New(exec))))
+	mux.Handle("/mcp", oauthSrv.RequireBearer(attention.IdentifyAgent(oauth.ClientIDFromContext, mcpserver.New(exec, box))))
 	mux.Handle("/agents/mcp", mcpserver.NewAgentServer(box, "https://sbc.ts.net"))
 
 	key, err := box.IssueKey(ctx, "muse")
@@ -52,7 +52,7 @@ func TestE2E_LettersBetweenAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, claude := oauthLogin(t, mux, "Claude")
-	_, gemini := oauthLogin(t, mux, "gemini-cli")
+	geminiClient, gemini := oauthLogin(t, mux, "gemini-cli")
 
 	send := func(method, path, token, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -137,6 +137,60 @@ func TestE2E_LettersBetweenAgents(t *testing.T) {
 	text(rpc("/agents/mcp", key, "tools/call", map[string]any{"name": "reply", "arguments": map[string]any{"id": id, "body": "2026-12-26"}}), false)
 	if out := claudeRuns("/mcp/tools/agent wait --id " + id); !strings.Contains(out, "2026-12-26") {
 		t.Fatalf("reply = %s", out)
+	}
+
+	// Every connection of /mcp has the board, and signs with a name of its own choice.
+	tools := ""
+	for _, tool := range rpc("/mcp", gemini, "tools/list", nil)["result"].(map[string]any)["tools"].([]any) {
+		m := tool.(map[string]any)
+		tools += m["name"].(string) + " "
+		if hints, _ := m["annotations"].(map[string]any); m["name"] == "board" && hints["readOnlyHint"] != true || m["name"] == "board_write" && hints["readOnlyHint"] != false {
+			t.Fatalf("%v", m)
+		}
+	}
+	if tools != "mcp_exec board board_write " {
+		t.Fatalf("tools of /mcp = %s", tools)
+	}
+	if in := rpc("/mcp", gemini, "initialize", map[string]any{})["result"].(map[string]any)["instructions"].(string); !strings.HasPrefix(in, vfs.Instructions) || !strings.Contains(in, "`board`") {
+		t.Fatal(in)
+	}
+	post := func(token string, args map[string]any, wantErr bool) string {
+		t.Helper()
+		return text(rpc("/mcp", token, "tools/call", map[string]any{"name": "board_write", "arguments": args}), wantErr)
+	}
+	wrote := post(gemini, map[string]any{"name": "muse", "title": "Gemini の作業メモ", "body": "一回目"}, false)
+	memo := regexp.MustCompile(`brd_[0-9a-f]{16}`).FindString(wrote)
+	if !strings.Contains(wrote, `"author": "muse（自称）"`) || !strings.Contains(wrote, `"name_type": "self"`) || strings.Contains(wrote, geminiClient) {
+		t.Fatal(wrote)
+	}
+	post(gemini, map[string]any{"title": "x", "body": "y"}, true)
+	post(gemini, map[string]any{"name": "Gemini", "name_type": "registered", "title": "x", "body": "y"}, true)
+	mine := text(rpc("/mcp", gemini, "tools/call", map[string]any{"name": "board"}), false)
+	others := text(rpc("/mcp", claude, "tools/call", map[string]any{"name": "board", "arguments": map[string]any{"id": memo}}), false)
+	muse := text(rpc("/agents/mcp", key, "tools/call", map[string]any{"name": "board", "arguments": map[string]any{"id": memo}}), false)
+	if !strings.Contains(mine, `"by_this_connection": true`) || strings.Contains(others+muse, "by_this_connection") {
+		t.Fatal(mine, others, muse)
+	}
+	for _, seen := range []string{mine, others, muse, claudeRuns("/mcp/tools/agent board --id " + memo)} {
+		if !strings.Contains(seen, `"author": "muse（自称）"`) || !strings.Contains(seen, `"name_type": "self"`) || strings.Contains(seen, geminiClient) {
+			t.Fatal(seen)
+		}
+	}
+	// Claude's own name stays where it was, and only there.
+	if out := claudeRuns(`/mcp/tools/agent board_write --id ` + memo + ` --version 1 --body 直した`); strings.Contains(out, "self") {
+		t.Fatal(out)
+	}
+	if out := post(claude, map[string]any{"name": "claude", "id": memo, "version": 2, "body": "また直した"}, false); !strings.Contains(out, "claude（自称）") {
+		t.Fatal(out)
+	}
+	last := text(rpc("/agents/mcp", key, "tools/call", map[string]any{"name": "board", "arguments": map[string]any{"id": memo}}), false)
+	if n := strings.Count(last, `"name_type": "self"`); n != 3 || !strings.Contains(last, `"author": "claude",`) { // the post, and versions 3 and 1
+		t.Fatal(n, last)
+	}
+	for _, name := range []string{"send", "wait", "reply", "show"} {
+		if out := rpc("/mcp", gemini, "tools/call", map[string]any{"name": name}); out["error"] == nil {
+			t.Fatalf("%s is open on /mcp: %v", name, out)
+		}
 	}
 
 	// Another client of the same owner does not even see the tool.

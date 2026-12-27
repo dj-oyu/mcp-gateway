@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS mbx_post_versions (
     title TEXT NOT NULL,
     body TEXT, -- NULL once it is too old to be kept
     at INTEGER NOT NULL,
+    client TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (post_id, version)
 );
 CREATE INDEX IF NOT EXISTS mbx_post_versions_by_time ON mbx_post_versions(author, at);
@@ -64,10 +65,22 @@ CREATE TABLE IF NOT EXISTS mbx_announcement_shown (
 );
 `
 
+// addPostClient brings a board from before posts had a client up to date. An older gateway still works
+// with the column: it names those that it writes.
+func addPostClient(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('mbx_post_versions') WHERE name = 'client'`).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := db.Exec(`ALTER TABLE mbx_post_versions ADD COLUMN client TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
 // PostVersion says who changed a post, and when.
 type PostVersion struct {
 	Version int
 	Author  string
+	Client  string // the connection that chose Author itself; empty: Author is a registered name
 	Title   string
 	Body    string
 	Kept    bool // false: Body is gone
@@ -96,12 +109,13 @@ type PostDraft struct {
 	PostID  string // empty starts a new post
 	Version int    // the version that the author had read and changes
 	Author  string
+	Client  string // as in PostVersion
 	Title   string // empty keeps the title
 	Body    string
 }
 
 type PostLimits struct {
-	PerHour, PerDay int // versions per author
+	PerHour, PerDay int // versions per registered author, or per connection that names itself
 	Posts           int
 	Bodies          int // versions of a post whose text is kept
 }
@@ -120,7 +134,7 @@ type AnnouncementShown struct {
 	Confirmed bool
 }
 
-const postColumns = `p.post_id, p.version, p.created_at, v.version, v.author, v.title, v.body, v.at, c.about_version, c.body, c.at
+const postColumns = `p.post_id, p.version, p.created_at, v.version, v.author, v.client, v.title, v.body, v.at, c.about_version, c.body, c.at
 	FROM mbx_posts p JOIN mbx_post_versions v ON v.post_id = p.post_id
 	LEFT JOIN mbx_post_corrections c ON c.post_id = p.post_id`
 
@@ -129,7 +143,7 @@ func scanPost(scan func(...any) error) (Post, error) {
 	var created, at int64
 	var body, corrected sql.NullString
 	var about, correctedAt sql.NullInt64
-	if err := scan(&p.PostID, &p.Current, &created, &p.Version, &p.Author, &p.Title, &body, &at, &about, &corrected, &correctedAt); err != nil {
+	if err := scan(&p.PostID, &p.Current, &created, &p.Version, &p.Author, &p.Client, &p.Title, &body, &at, &about, &corrected, &correctedAt); err != nil {
 		return Post{}, err
 	}
 	p.Body, p.Kept = body.String, body.Valid
@@ -169,7 +183,8 @@ func (s *Store) WritePost(ctx context.Context, d PostDraft, now time.Time, lim P
 	if d.PostID == "" {
 		p, err = getPost(ctx, tx, `v.version = p.version AND p.title_key = ?`, postTitleKey(d.Title))
 		if err == nil {
-			if p.Current == 1 && p.Author == d.Author && p.Body == d.Body {
+			mine := p.Author == d.Author && p.Client == d.Client
+			if p.Current == 1 && mine && p.Body == d.Body {
 				return p, false, nil
 			}
 			return Post{}, false, &PostTitleTaken{p.PostID}
@@ -185,7 +200,7 @@ func (s *Store) WritePost(ctx context.Context, d PostDraft, now time.Time, lim P
 			d.Title = p.Title
 		}
 		same := p.Title == d.Title && p.Body == d.Body
-		if same && (d.Version == p.Current || (d.Version == p.Current-1 && p.Author == d.Author)) {
+		if same && (d.Version == p.Current || (d.Version == p.Current-1 && p.Author == d.Author && p.Client == d.Client)) {
 			return p, false, nil
 		}
 		if d.Version != p.Current {
@@ -201,13 +216,14 @@ func (s *Store) WritePost(ctx context.Context, d PostDraft, now time.Time, lim P
 		}
 	}
 
+	// Another name does not give a connection more to write.
 	for _, w := range []struct {
 		window time.Duration
 		limit  int
 	}{{time.Hour, lim.PerHour}, {24 * time.Hour, lim.PerDay}} {
 		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mbx_post_versions WHERE author = ? AND at > ?`,
-			d.Author, now.Add(-w.window).Unix()).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mbx_post_versions WHERE client = ?1 AND (?1 <> '' OR author = ?2) AND at > ?3`,
+			d.Client, d.Author, now.Add(-w.window).Unix()).Scan(&n); err != nil {
 			return Post{}, false, err
 		}
 		if n >= w.limit {
@@ -242,8 +258,8 @@ func (s *Store) WritePost(ctx context.Context, d PostDraft, now time.Time, lim P
 	if err != nil {
 		return Post{}, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO mbx_post_versions (post_id, version, author, title, body, at) VALUES (?, ?, ?, ?, ?, ?)`,
-		d.PostID, version, d.Author, d.Title, d.Body, now.Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO mbx_post_versions (post_id, version, author, client, title, body, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		d.PostID, version, d.Author, d.Client, d.Title, d.Body, now.Unix()); err != nil {
 		return Post{}, false, err
 	}
 	// Who wrote when stays; only the oldest texts go.
@@ -269,7 +285,7 @@ func (s *Store) GetPost(ctx context.Context, id string, version int) (Post, erro
 		return Post{}, err
 	}
 	rows, err := tx.QueryContext(ctx,
-		`SELECT version, author, title, body IS NOT NULL, at FROM mbx_post_versions WHERE post_id = ? ORDER BY version DESC LIMIT 50`, id)
+		`SELECT version, author, client, title, body IS NOT NULL, at FROM mbx_post_versions WHERE post_id = ? ORDER BY version DESC LIMIT 50`, id)
 	if err != nil {
 		return Post{}, err
 	}
@@ -277,7 +293,7 @@ func (s *Store) GetPost(ctx context.Context, id string, version int) (Post, erro
 	for rows.Next() {
 		var h PostVersion
 		var at int64
-		if err := rows.Scan(&h.Version, &h.Author, &h.Title, &h.Kept, &at); err != nil {
+		if err := rows.Scan(&h.Version, &h.Author, &h.Client, &h.Title, &h.Kept, &at); err != nil {
 			return Post{}, err
 		}
 		h.At = time.Unix(at, 0)
