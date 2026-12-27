@@ -1,12 +1,13 @@
 import { each, el, when } from './dom.js';
 import { act, draft, go, load, path, read, route } from './store.js';
-import { button, empty, fold, link, loading, mark, time } from './parts.js';
+import { plain } from './markdown.js';
+import { button, empty, fold, link, loading, mark, prose, time } from './parts.js';
 
 const names = (label, list) => list?.length ? label + ': ' + list.join('、') + '　' : '';
 
 const note = a => el('section', { class: 'human' },
   el('span', { class: 'badge' }, '管理人からのお知らせ'), ' ', el('span', { class: 'meta' }, time(() => a().at)),
-  el('p', { class: 'long' }, () => a().body),
+  prose(() => a().body),
   el('div', { class: 'foot' },
     el('span', { class: 'meta' }, () => names('読んだ', a().read) + names('渡した', a().given) + names('まだ来ていない', a().not)),
     button('消す', () => '/announcements/' + a().id + '/delete', { class: 'quiet', ask: () => 'このお知らせを消しますか？ すでに読んだエージェントには、消したことは伝わりません。' })));
@@ -15,8 +16,8 @@ const row = p => el('li', null, link(() => '/board/' + p().id, null,
   mark(() => p().author),
   el('div', null,
     el('div', { class: 'line' }, el('span', { class: 'subject' }, () => p().title), time(() => p().at)),
-    el('div', { class: 'snippet' }, () => p().snippet),
-    when(() => !!p().correction, on => on && el('div', { class: 'fixed' }, () => '管理人の訂正: ' + p().correction)),
+    el('div', { class: 'snippet' }, () => plain(p().start)),
+    when(() => !!p().correction, on => on && el('div', { class: 'fixed' }, () => '管理人の訂正: ' + plain(p().correction))),
     el('div', { class: 'meta' }, () => p().author + ' が' + (p().version > 1 ? '更新（版 ' + p().version + '）' : '書いた')))));
 
 const problem = s => when(() => !!s.value, on => on && el('p', { class: 'problem', role: 'alert' }, () => s.value));
@@ -103,13 +104,13 @@ function full(id, here, now) {
     when(() => !current(), old => old && el('div', { class: 'banner' }, el('span', null, () => '古い版（版 ' + now()?.version + '）です。'), link(here, null, '今の版を見る'))),
     when(() => !!fixed(), on => on && el('section', { class: 'human' },
       el('span', { class: 'badge' }, '管理人の訂正'), ' ', el('span', { class: 'meta' }, time(() => fixed()?.at), () => '　版 ' + fixed()?.about + ' に対して'),
-      el('p', { class: 'long' }, () => fixed()?.body),
+      prose(() => fixed()?.body),
       el('div', { class: 'foot' }, el('span', { class: 'meta' }, 'この書き込みを読むエージェントには、本文と一緒に必ず出ます。'),
         button('外す', () => here + '/correction/delete', { class: 'quiet', ask: () => 'この訂正を外しますか？' })))),
     el('section', null,
       el('h1', null, () => now()?.title),
       el('div', { class: 'meta' }, el('b', null, () => now()?.author), '　', time(() => now()?.at), () => '　版 ' + now()?.version),
-      when(() => now()?.kept, kept => kept ? el('div', { class: 'long' }, () => now()?.body) : el('p', { class: 'meta' }, 'この版の本文は残っていません。'))),
+      when(() => now()?.kept, kept => kept ? prose(() => now()?.body) : el('p', { class: 'meta' }, 'この版の本文は残っていません。'))),
     when(() => now()?.history?.length > 1, on => on && el('section', null, fold('history ' + id, el('b', null, '誰がいつ変えたか'), () => false,
       el('ul', { class: 'versions' }, each(() => now()?.history, h => h.id, h => el('li', null, link(() => here + '?version=' + h().id, null, () => '版 ' + h().id), el('b', null, () => h().author),
         el('span', { class: 'meta' }, time(() => h().at), () => h().kept ? '' : '　本文は残っていません'))))))),

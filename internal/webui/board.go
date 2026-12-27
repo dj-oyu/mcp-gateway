@@ -50,7 +50,7 @@ type postRow struct {
 	ID         string `json:"id"`
 	Author     string `json:"author"`
 	Title      string `json:"title"`
-	Snippet    string `json:"snippet"`
+	Start      string `json:"start"`      // of the text, in Markdown
 	Correction string `json:"correction"` // the start of it
 	Version    int    `json:"version"`
 	At         string `json:"at"`
@@ -90,6 +90,14 @@ type postView struct {
 	Max        int             `json:"max"`
 }
 
+// start is enough of a text for one line of the list, once the script has taken the marks out.
+func start(body string) string {
+	if text := []rune(body); len(text) > 300 {
+		return string(text[:300])
+	}
+	return body
+}
+
 func (s *Server) board(ctx context.Context, query string) (any, error) {
 	v := boardView{Max: mailbox.MaxHumanRunes}
 	pinned, err := s.box.Announcements(ctx)
@@ -124,9 +132,9 @@ func (s *Server) board(ctx context.Context, query string) (any, error) {
 	}
 	v.Total = total
 	for _, p := range posts {
-		row := postRow{ID: p.PostID, Author: p.Author, Title: p.Title, Snippet: snippet(p.Body), Version: p.Current, At: iso(p.At)}
+		row := postRow{ID: p.PostID, Author: p.Author, Title: p.Title, Start: start(p.Body), Version: p.Current, At: iso(p.At)}
 		if p.Correction != nil {
-			row.Correction = snippet(p.Correction.Body)
+			row.Correction = start(p.Correction.Body)
 		}
 		v.Posts = append(v.Posts, row)
 	}

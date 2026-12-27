@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -23,9 +24,13 @@ var update = flag.Bool("update", false, "write app.min.js from the sources in ap
 // neither the gateway nor its build has it. Line ends do not matter, whatever a checkout did to them.
 func buildMailboxScript(t *testing.T) []byte {
 	t.Helper()
-	license, err := os.ReadFile("app/vendor/signals-core.LICENSE")
-	if err != nil {
-		t.Fatal(err)
+	var banner strings.Builder
+	for _, lib := range [][2]string{{"@preact/signals-core 1.15.0", "signals-core"}, {"marked 18.4.4", "marked"}} {
+		license, err := os.ReadFile("app/vendor/" + lib[1] + ".LICENSE")
+		if err != nil {
+			t.Fatal(err)
+		}
+		banner.WriteString("/*! " + lib[0] + "\n" + strings.TrimSpace(lf(string(license))) + "\n*/\n")
 	}
 	unix := api.Plugin{Name: "line ends", Setup: func(b api.PluginBuild) {
 		b.OnLoad(api.OnLoadOptions{Filter: `\.m?js$`}, func(a api.OnLoadArgs) (api.OnLoadResult, error) {
@@ -37,7 +42,7 @@ func buildMailboxScript(t *testing.T) []byte {
 	res := api.Build(api.BuildOptions{
 		EntryPoints: []string{"app/main.js"}, Bundle: true, Format: api.FormatIIFE, Target: api.ES2022, Charset: api.CharsetUTF8, LogLevel: api.LogLevelWarning,
 		MinifySyntax: true, MinifyWhitespace: true, MinifyIdentifiers: true, Plugins: []api.Plugin{unix},
-		Banner: map[string]string{"js": "/*! @preact/signals-core 1.15.0\n" + strings.TrimSpace(lf(string(license))) + "\n*/"},
+		Banner: map[string]string{"js": strings.TrimSpace(banner.String())}, LegalComments: api.LegalCommentsNone,
 	})
 	if len(res.Errors) > 0 || len(res.Warnings) > 0 || len(res.OutputFiles) != 1 {
 		t.Fatalf("%v %v", res.Errors, res.Warnings)
@@ -58,8 +63,19 @@ func TestMailboxScript_IsBuiltFromItsSource(t *testing.T) {
 	if lf(string(mailboxScript)) != string(want) {
 		t.Fatal("app.min.js is not what app/ makes: run go generate ./internal/webui")
 	}
-	if !strings.Contains(string(want[:2000]), "Permission is hereby granted") {
-		t.Fatal("the license of the signals library is missing")
+	if n := strings.Count(string(want), "Permission is hereby granted"); n != 2 {
+		t.Fatalf("the script has %d of the 2 licenses", n)
+	}
+}
+
+// app/markdown.test.mjs has the examples. The gateway is built without Node, so it may be missing.
+func TestMarkdown_JapaneseEmphasisAndNothingButText(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not here")
+	}
+	if out, err := exec.Command(node, "app/markdown.test.mjs").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }
 

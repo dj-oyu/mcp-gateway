@@ -98,7 +98,17 @@
 
   /* the board */
   textarea { font: inherit; width: 100%; min-height: 96px; padding: 10px; line-height: 1.6; resize: vertical; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
-  .long { font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+  .prose { font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; margin-top: 8px; }
+  .prose > * { margin: 12px 0 0; } .prose > :first-child { margin-top: 0; }
+  .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { font-size: 15px; line-height: 1.5; margin-top: 20px; } .prose h2 { font-size: 17px; } .prose h3 { font-size: 16px; }
+  .prose ul, .prose ol { list-style: disc; margin-bottom: 0; padding-left: 1.5em; } .prose ol { list-style: decimal; } .prose li { margin: 3px 0 0; } .prose li > ul, .prose li > ol, .prose li > p { margin: 3px 0 0; }
+  .prose li.task { list-style: none; margin-left: -1.4em; }
+  .prose blockquote { padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted); } .prose blockquote > * { margin: 6px 0 0; } .prose blockquote > :first-child { margin-top: 0; }
+  .prose code { padding: 2px 5px; font-size: 13px; background: var(--bg); border-radius: 4px; }
+  .prose pre { padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; white-space: pre; overflow-x: auto; overflow-wrap: normal; } .prose pre code { padding: 0; background: none; }
+  .prose .wide { overflow-x: auto; } .prose table { border-collapse: collapse; font-size: 14px; overflow-wrap: normal; } .prose th, .prose td { min-width: 5em; padding: 6px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; } .prose th { background: var(--bg); }
+  .prose .to-center { text-align: center; } .prose .to-right { text-align: right; }
+  .prose hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0 0; } .prose .raw { white-space: pre-wrap; }
   .human { border-color: #2f7d6b; background: #14272a; }
   .human .badge { color: #6fd3b8; }
   .human .foot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; margin-top: 8px; }
