@@ -107,3 +107,27 @@ gateway が唯一の接続口のときは、`install-gateway.sh` を使います
 1. 推測できないトピック名を 2 つ作ります（`openssl rand -hex 16` を 2 回）。名前を知る人は誰でも読み書きできるため、パスワードと同じに扱います。
 2. `/etc/mcp-gateway/gateway.env` に `GW_NTFY_TOPIC_URGENT` と `GW_NTFY_TOPIC_NORMAL` を書き、`mcp-gateway` を再起動します。
 3. スマホの ntfy アプリで、両方のトピックを購読します。
+
+### Tailscale 端末キーの期限通知（任意）
+
+RDK X5 上で 5 分ごとに端末キーの期限を確認します。対象は本体と
+`tailnet_watch.py` の `PEERS` に指定した端末です。別の環境では、導入前に
+端末の DNS 名の先頭部分と通知用の表示名を変更してください。
+
+- 残り 14 日、7 日、1 日、期限切れの各段階で重要トピックへ 1 回ずつ通知します。初回は該当する直近の段階だけを通知します。
+- 電源オフやスリープだけでは通知しません。オフラインでも期限が取得できる場合は期限通知の対象になります。
+- 本体の `NeedsLogin` または `NeedsMachineAuth` が 5 分以上続くと通知します。送信には ntfy への接続が必要です。
+- `gateway.env` がない場合や `GW_NTFY_TOPIC_URGENT` が空の場合は状態取得をスキップします。スマホ側の購読状態は確認しません。
+
+RDK X5 にこのディレクトリのファイルをコピーし、コピー先で実行します。通常の gateway 配備とは独立しています。
+
+```bash
+python3 -B test_tailnet_watch.py
+sudo install -D -m 0644 tailnet_watch.py /usr/local/lib/mcp-tailnet-watch/tailnet_watch.py
+sudo install -m 0644 mcp-tailnet-watch.service mcp-tailnet-watch.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now mcp-tailnet-watch.timer
+systemctl list-timers mcp-tailnet-watch.timer
+```
+
+停止するには `sudo systemctl disable --now mcp-tailnet-watch.timer` を実行します。

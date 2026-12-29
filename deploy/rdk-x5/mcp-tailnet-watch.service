@@ -1,0 +1,18 @@
+[Unit]
+Description=Check Tailscale authentication and MCP host key expiry
+After=network-online.target tailscaled.service
+ConditionPathExists=/etc/mcp-gateway/gateway.env
+
+[Service]
+Type=oneshot
+User=sunrise
+EnvironmentFile=/etc/mcp-gateway/gateway.env
+StateDirectory=mcp-tailnet-watch
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mcp-tailnet-watch/tailnet_watch.py
+TimeoutStartSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
